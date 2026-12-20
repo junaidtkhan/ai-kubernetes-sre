@@ -3,6 +3,7 @@ import os
 import json
 import sys
 import asyncio
+import time
 from pathlib import Path
 
 from openai import OpenAI
@@ -113,6 +114,18 @@ SYSTEM_PROMPT = (
 
 
 async def ask_ai(question: str) -> str:
+    return await investigate(question)
+
+
+async def investigate(question: str, record: dict | None = None) -> str:
+    """Run one investigation and return the final report.
+
+    If record is given, it is filled with the conversation and the timing of
+    each model request, even when the investigation fails.
+    """
+    if record is None:
+        record = {}
+
     project_root = Path(__file__).resolve().parent.parent
 
     server_params = StdioServerParameters(
@@ -126,6 +139,9 @@ async def ask_ai(question: str) -> str:
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": question},
     ]
+    requests = []
+    record["messages"] = messages
+    record["requests"] = requests
 
     async with Client(server_params) as mcp:
         mcp_tools = await mcp.list_tools()
@@ -146,12 +162,21 @@ async def ask_ai(question: str) -> str:
                 messages.append({"role": "user", "content": FINAL_REPORT_PROMPT})
                 del request["tools"]
 
+            started = time.monotonic()
             response = get_openai_client().chat.completions.create(**request)
+            usage = getattr(response, "usage", None)
 
             message = response.choices[0].message
+            requests.append({
+                "seconds": round(time.monotonic() - started, 2),
+                "prompt_tokens": getattr(usage, "prompt_tokens", None),
+                "completion_tokens": getattr(usage, "completion_tokens", None),
+                "tool_calls": len(message.tool_calls or []),
+            })
 
             if not message.tool_calls:
-                return message.content or ""
+                record["report"] = message.content or ""
+                return record["report"]
 
             messages.append(message.model_dump(exclude_none=True))
 
