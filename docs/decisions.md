@@ -85,6 +85,8 @@ This reflects normal Kubernetes application architecture.
 
 ## ADR-004: Keep the Application Simple in M1
 
+**Status:** Superseded by ADR-018.
+
 ### Decision
 
 Use the PostgreSQL image with `pg_isready` as a lightweight diagnostic workload instead of building a complete application.
@@ -551,6 +553,25 @@ The agent uses `qwen3.5:4b` (Apache 2.0) served by Ollama on the developer's mac
 * A 4B model reasons less reliably than a large hosted model, so its reports need human review.
 * Investigations are slower than with a hosted model.
 * The context length is set explicitly in `ollama/Modelfile`, because Ollama's 4,096-token default would silently drop evidence.
+
+---
+
+## ADR-018: Replace the Diagnostic Workload with a Small Web Service
+
+### Decision
+
+The checkout workload is a small Python service in `checkout/`, built locally and loaded into kind. It replaces the PostgreSQL image running `pg_isready`.
+
+### Why
+
+* Request rate, error rate, and latency need an application that serves requests
+* It allows incidents where the pod is healthy but requests fail
+* The agent's prompt no longer needs an exception for an unusual container image
+
+### Consequences
+
+* The image must be built and loaded before the demo is deployed.
+* Prometheus may list pods in the `demo` namespace, so that it can find the service.
 
 ---
 

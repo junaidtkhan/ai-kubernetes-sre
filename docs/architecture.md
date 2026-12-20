@@ -49,7 +49,7 @@ M1 provides a small, reproducible Kubernetes environment for testing AI-powered 
 
 ### checkout-service
 
-A small diagnostic workload representing an application that depends on PostgreSQL.
+A small web service that records an order in PostgreSQL for each request and exposes Prometheus metrics. Its source is in `checkout/`.
 
 Its healthy configuration connects to:
 
@@ -57,7 +57,7 @@ Its healthy configuration connects to:
 postgres:5432
 ```
 
-The application remains running after successfully connecting to PostgreSQL.
+The application serves requests after successfully connecting to PostgreSQL. `checkout-traffic` sends it about two requests per second.
 
 ### PostgreSQL
 
@@ -88,6 +88,8 @@ CrashLoopBackOff
 ```
 
 This provides a deterministic and reproducible incident for testing the SRE investigation workflow.
+
+`failing-checkout.yaml` creates a second incident. It sets `DATABASE_TIMEOUT_MS` to 20, which is shorter than the order query of about 50 ms. Requests are retried and then fail with HTTP 500, while the pod stays ready. This incident is visible in metrics and logs, but not in pod status.
 
 ## Incident Investigation
 
@@ -444,9 +446,7 @@ The resulting root cause is:
 Invalid database hostname configured in DATABASE_URL.
 ```
 
-The container image `postgres:16` may be unusual for a checkout service, but it is not identified as the root cause unless available evidence directly demonstrates that it causes the observed failure.
-
-This distinction is important because an SRE investigation should prioritize causal evidence over assumptions.
+This distinction between evidence and assumption is important because an SRE investigation should prioritize causal evidence over assumptions.
 
 ---
 

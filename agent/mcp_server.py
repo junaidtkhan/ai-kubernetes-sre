@@ -258,6 +258,9 @@ def query_metrics(
         "memory_usage",
         "memory_limit_percent",
         "restarts",
+        "request_rate",
+        "error_percent",
+        "latency_p95",
     ],
     pod_name: str | None = None,
     minutes: StrictInt = 30,
@@ -265,7 +268,9 @@ def query_metrics(
     """Query recent Prometheus metrics for the containers in a namespace.
 
     Use this to see how a value changed over time, such as when restarts
-    began or whether memory approached its limit. Optionally filter by pod.
+    began or whether memory approached its limit. request_rate, error_percent
+    and latency_p95 show whether an application is failing or slow, even when
+    its pod is healthy. Optionally filter by pod.
     minutes is how far back to look (5 to 360). An empty series list means
     no data was recorded; it does not mean the value was zero.
     """

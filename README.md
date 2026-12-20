@@ -81,12 +81,12 @@ The agent can investigate infrastructure, but it cannot modify Kubernetes resour
 | `get_deployment` | Inspect deployment configuration |
 | `get_services` | Inspect Kubernetes Services |
 | `get_endpoints` | Inspect Service endpoints |
-| `query_metrics` | Inspect CPU, memory, and restart history from Prometheus |
+| `query_metrics` | Inspect CPU, memory, restart, request, error, and latency history from Prometheus |
 | `query_logs` | Search log history from Loki |
 
 The MCP server delegates to the implementations in `agent/tools.py`, `agent/metrics.py`, and `agent/logs.py`.
 
-`query_metrics` supports `cpu_usage`, `memory_usage`, `memory_limit_percent`, and `restarts`. The agent chooses from this list and cannot send its own PromQL.
+`query_metrics` supports `cpu_usage`, `memory_usage`, `memory_limit_percent`, `restarts`, `request_rate`, `error_percent`, and `latency_p95`. The agent chooses from this list and cannot send its own PromQL.
 
 `query_logs` filters by pod and by literal text. The agent cannot send its own LogQL.
 
@@ -133,9 +133,18 @@ List responses include `total`, `returned`, and `truncated` metadata so the agen
 
 ## Incident Demonstration
 
-The project includes a deliberately broken checkout workload.
+The demo checkout service in `checkout/` records an order in PostgreSQL for each request. A small traffic generator sends it about two requests per second.
 
-The failure is introduced through an incorrect database hostname:
+The project includes two deliberate incidents:
+
+| Manifest | Cause | Symptom |
+|---|---|---|
+| `kubernetes/broken-checkout.yaml` | Wrong database hostname | The pod crashes and enters `CrashLoopBackOff` |
+| `kubernetes/failing-checkout.yaml` | Database timeout shorter than the order query | Requests are slow and fail while the pod stays ready |
+
+Start an incident with `kubectl apply -f <manifest>`, and end it with `kubectl apply -f kubernetes/checkout.yaml`.
+
+The first failure is introduced through an incorrect database hostname:
 
 ```text
 postgresql://postgres:password@wrong-host:5432/orders
@@ -231,6 +240,12 @@ ai-kubernetes-sre/
 │   ├── prompts.py
 │   └── tools.py
 │
+├── checkout/
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── server.py
+│   └── traffic.py
+│
 ├── ollama/
 │   └── Modelfile
 │
@@ -238,6 +253,7 @@ ai-kubernetes-sre/
 │   ├── namespace.yaml
 │   ├── checkout.yaml
 │   ├── broken-checkout.yaml
+│   ├── failing-checkout.yaml
 │   ├── postgres.yaml
 │   ├── monitoring.yaml
 │   ├── logging.yaml
@@ -331,6 +347,15 @@ kubectl config use-context kind-ai-sre
 ```
 
 ### 6. Deploy the demo environment
+
+Build the checkout image and load it into the cluster:
+
+```bash
+docker build -t checkout-service:1.0 checkout
+kind load docker-image checkout-service:1.0 --name ai-sre
+```
+
+Deploy the workloads:
 
 ```bash
 kubectl apply -f kubernetes/namespace.yaml
@@ -497,7 +522,7 @@ pytest -q
 Latest verified result:
 
 ```text
-89 passed
+92 passed
 ```
 
 The tests cover:
@@ -522,7 +547,7 @@ The tests in `tests/test_tools.py` need the local cluster. The metrics and logs 
 | M1 | Local Kubernetes incident environment | Completed |
 | M2 | AI SRE investigation agent | Completed |
 | M3 | MCP tool server | Completed |
-| M4 | Open source observability (Prometheus and Loki) | In progress |
+| M4 | Open source observability (Prometheus and Loki) | Completed |
 | M5 | Multi-agent SRE orchestration | Planned |
 | M6 | Human approval and controlled remediation | Planned |
 | M7 | Documentation, demo and portfolio | In progress |
@@ -535,7 +560,6 @@ See [docs/architecture.md](docs/architecture.md) for system architecture and [do
 
 The next planned stages include:
 
-- Adding application metrics such as request rate, error rate, and latency.
 - Introducing specialized Kubernetes, Logs, and Metrics agents.
 - Building an orchestrator for cross-source incident analysis.
 - Introducing human-approved remediation workflows.

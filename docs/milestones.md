@@ -250,7 +250,7 @@ modify Kubernetes resources.
 
 # M4 — Open Source Observability
 
-**Status: In progress**
+**Status: Complete**
 
 Add metrics and logs investigation on the local kind cluster using only open source tools: Prometheus first, then Loki. No cloud provider is used. See ADR-016 in [decisions.md](decisions.md).
 
@@ -267,8 +267,9 @@ The agent can investigate:
 * CPU usage
 * Memory usage, in bytes and as a percentage of the limit
 * Container restarts
-
-Request rate, error rate, and latency are not available yet, because the demo workload does not expose application metrics.
+* Request rate
+* Error rate
+* Latency
 
 Tasks:
 
@@ -276,7 +277,7 @@ Tasks:
 * [x] Implement a bounded, read-only `query_metrics()` tool
 * [x] Expose the tool through the MCP server
 * [x] Test the tool and validate it against the demo incident
-* [ ] Add application metrics (request rate, error rate, latency)
+* [x] Add application metrics (request rate, error rate, latency)
 
 ## Phase 2: Local Logs with Loki
 
@@ -495,7 +496,7 @@ Recovery verification
 | M1        | Local Kubernetes Incident Environment   | Complete |
 | M2        | AI SRE Investigation Agent              | Complete |
 | M3        | MCP Tool Server                         | Complete |
-| M4        | Open Source Metrics + Logs              | In progress |
+| M4        | Open Source Metrics + Logs              | Complete |
 | M5        | Multi-Agent Orchestration               | Planned  |
 | M6        | Human Approval + Controlled Remediation | Planned  |
 | M7        | Documentation + Demo + Portfolio        | Planned  |

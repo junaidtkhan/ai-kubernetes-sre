@@ -144,6 +144,37 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 
 ---
+# Used to find the checkout pods that expose application metrics.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prometheus-pod-discovery
+  namespace: demo
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+      - watch
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prometheus-pod-discovery
+  namespace: demo
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoring
+roleRef:
+  kind: Role
+  name: prometheus-pod-discovery
+  apiGroup: rbac.authorization.k8s.io
+
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -163,6 +194,22 @@ data:
           - source_labels: [namespace]
             regex: demo
             action: keep
+
+      - job_name: checkout-service
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [demo]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app, __meta_kubernetes_pod_container_port_name]
+            regex: checkout-service;http
+            action: keep
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_container_name]
+            target_label: container
 
       - job_name: kubelet-cadvisor
         scheme: https

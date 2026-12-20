@@ -5,6 +5,11 @@ metadata:
   namespace: demo
 spec:
   replicas: 1
+  # Replace the old pod first, so that a broken version causes a real outage.
+  strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: checkout-service
@@ -15,26 +20,84 @@ spec:
     spec:
       containers:
         - name: checkout
-          image: postgres:16
-          command:
-            - /bin/bash
-            - -c
-          args:
-            - |
-              echo "Connecting to database..."
-              until pg_isready -d "$DATABASE_URL"; do
-                echo "Database not ready, retrying..."
-                sleep 2
-              done
-              echo "Database connection successful"
-              while true; do sleep 3600; done
+          # Built from checkout/ and loaded into kind.
+          image: checkout-service:1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
           env:
             - name: DATABASE_URL
               value: "postgresql://postgres:password@postgres:5432/orders"
+            - name: DATABASE_TIMEOUT_MS
+              value: "1000"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
-              cpu: "100m"
-              memory: "128Mi"
+              cpu: "50m"
+              memory: "64Mi"
             limits:
               cpu: "500m"
-              memory: "256Mi"
+              memory: "128Mi"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-service
+  namespace: demo
+spec:
+  selector:
+    app: checkout-service
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+
+---
+# Sends about two requests per second, so there are metrics to inspect.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-traffic
+  namespace: demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: checkout-traffic
+  template:
+    metadata:
+      labels:
+        app: checkout-traffic
+    spec:
+      containers:
+        - name: traffic
+          image: checkout-service:1.0
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-u", "traffic.py"]
+          env:
+            - name: CHECKOUT_URL
+              value: "http://checkout-service:8080/checkout"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              memory: "64Mi"

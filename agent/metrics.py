@@ -46,6 +46,32 @@ METRICS = {
             "kube_pod_container_status_restarts_total{__SELECTOR__})"
         ),
     },
+    "request_rate": {
+        "unit": "requests per second",
+        "query": (
+            "sum by (namespace, pod, container) (rate("
+            "http_requests_total{__SELECTOR__}[__WINDOW__]))"
+        ),
+    },
+    "error_percent": {
+        "unit": "percent of requests with a 5xx response",
+        # The "or" reports 0 when there were requests but no errors.
+        "query": (
+            "100 * (sum by (namespace, pod, container) (rate("
+            'http_requests_total{__SELECTOR__, status=~"5.."}[__WINDOW__]))'
+            " or 0 * sum by (namespace, pod, container) (rate("
+            "http_requests_total{__SELECTOR__}[__WINDOW__])))"
+            " / sum by (namespace, pod, container) (rate("
+            "http_requests_total{__SELECTOR__}[__WINDOW__]))"
+        ),
+    },
+    "latency_p95": {
+        "unit": "seconds (95th percentile)",
+        "query": (
+            "histogram_quantile(0.95, sum by (namespace, pod, container, le) (rate("
+            "http_request_duration_seconds_bucket{__SELECTOR__}[__WINDOW__])))"
+        ),
+    },
 }
 
 
