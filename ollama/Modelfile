@@ -1,8 +1,8 @@
 # Sized for a 16 GB Mac that also runs the local cluster.
 FROM qwen3.5:4b
 
-# Ollama's default on this hardware is 4096 tokens, which silently drops
-# earlier evidence during an investigation.
+# Ollama documents a default of 4096 tokens for this hardware, which is less
+# than an investigation needs.
 PARAMETER num_ctx 16384
 
 # Keep tool choices and reports as repeatable as possible.

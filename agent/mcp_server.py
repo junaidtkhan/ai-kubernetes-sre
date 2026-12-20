@@ -6,6 +6,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import StrictInt
 from pydantic import StrictBool
 from typing import Literal
+import json
 import re
 
 server = MCPServer("AI Kubernetes SRE")
@@ -13,7 +14,8 @@ server = MCPServer("AI Kubernetes SRE")
 
 
 MAX_LIST_ITEMS = 100
-MAX_LOG_CHARS = 20_000
+# About 2,000 tokens. Larger outputs make each step of a local model slower.
+MAX_LOG_CHARS = 6_000
 MAX_METRIC_SERIES = 20
 MAX_QUERY_MINUTES = 360
 MAX_LOG_LINES = 200
@@ -30,6 +32,22 @@ def limit_list_output(items: list, limit: int = MAX_LIST_ITEMS) -> dict:
         "returned": len(bounded_items),
         "truncated": total > limit,
     }
+
+
+
+
+def limit_log_output(logs: str) -> str:
+    """Keep the newest whole lines, because they are closest to the failure."""
+    if len(logs) <= MAX_LOG_CHARS:
+        return logs
+
+    newest = logs[-MAX_LOG_CHARS:]
+    _, _, whole_lines = newest.partition("\n")
+
+    return (
+        f"[TRUNCATED: older lines removed, newest {MAX_LOG_CHARS} characters shown]\n"
+        + (whole_lines or newest)
+    )
 
 
 
@@ -125,7 +143,11 @@ def get_pod_logs(
     tail_lines: StrictInt = 200,
     previous: StrictBool = False,
 ) -> str:
-    """Retrieve logs from a Kubernetes pod."""
+    """Retrieve logs from a Kubernetes pod.
+
+    Long output keeps only the newest lines. To find specific text in a long
+    log, use query_logs with contains.
+    """
 
     validate_namespace(namespace)
 
@@ -150,13 +172,7 @@ def get_pod_logs(
             previous=previous,
         )
 
-    if len(logs) > MAX_LOG_CHARS:
-        logs = (
-            logs[:MAX_LOG_CHARS]
-            + "\n...[TRUNCATED: log output exceeded 20000 characters]"
-        )
-
-    return logs
+    return limit_log_output(logs)
 
 
 
@@ -358,12 +374,12 @@ def query_logs(
     except QueryError as exc:
         raise ToolError(str(exc)) from exc
 
-    # Drop the oldest lines first if the text is still too large.
+    # Drop the oldest entries first if the output is still too large.
     lines = result["lines"]
-    total_chars = sum(len(entry["line"]) for entry in lines)
+    total_chars = sum(len(json.dumps(entry)) for entry in lines)
 
     while total_chars > MAX_LOG_CHARS:
-        total_chars -= len(lines.pop(0)["line"])
+        total_chars -= len(json.dumps(lines.pop(0)))
         result["truncated"] = True
 
     result["returned"] = len(lines)

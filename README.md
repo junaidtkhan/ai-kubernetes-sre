@@ -123,9 +123,9 @@ Kubernetes RBAC remains the final authorization boundary. Prompt instructions ar
 |---|---:|
 | Pod, event, Service, Endpoint lists | 100 records |
 | Events nested in pod descriptions | 50 records |
-| Log output | 20,000 characters |
+| Pod log output | Newest 6,000 characters |
 | Metric series | 20 series, 15 points each |
-| Log search | 200 lines, 1,000 characters each, 20,000 characters in total |
+| Log search | Newest 200 lines, 1,000 characters each, 6,000 characters in total |
 | Metric and log search time range | 5 to 360 minutes |
 | Agent investigation iterations | 10 |
 
@@ -499,7 +499,7 @@ ollama pull qwen3.5:4b
 ollama create sre-agent -f ollama/Modelfile
 ```
 
-`ollama/Modelfile` raises the context length to 16,384 tokens. Ollama's default on machines with less than 24 GB of GPU memory is 4,096 tokens, which is too small for an investigation.
+`ollama/Modelfile` raises the context length to 16,384 tokens. Ollama documents a default of 4,096 tokens for machines with less than 24 GB of GPU memory, which is too small for an investigation.
 
 To use another OpenAI-compatible server, set `LLM_BASE_URL`, `LLM_MODEL`, and, if it needs one, `LLM_API_KEY`.
 
@@ -522,7 +522,7 @@ pytest -q
 Latest verified result:
 
 ```text
-92 passed
+94 passed
 ```
 
 The tests cover:

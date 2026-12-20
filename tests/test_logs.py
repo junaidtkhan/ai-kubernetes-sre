@@ -105,7 +105,7 @@ async def test_total_output_is_bounded(loki):
     result = await call_query_logs()
     response = json.loads(result.content[0].text)
 
-    assert sum(len(e["line"]) for e in response["lines"]) <= MAX_LOG_CHARS
+    assert sum(len(json.dumps(e)) for e in response["lines"]) <= MAX_LOG_CHARS
     assert response["lines"][-1]["line"].startswith("099")
     assert response["returned"] == len(response["lines"])
     assert response["truncated"] is True

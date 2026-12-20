@@ -289,15 +289,15 @@ async def test_get_pod_logs_calls_existing_tool(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_get_pod_logs_truncates_large_output(monkeypatch):
+async def test_get_pod_logs_keeps_newest_lines(monkeypatch):
     from agent.mcp_server import MAX_LOG_CHARS
 
-    expected = "A" * (MAX_LOG_CHARS + 5000)
+    lines = [f"line {i:05}" for i in range(MAX_LOG_CHARS)]
 
     monkeypatch.setattr(
         k8s_tools,
         "get_pod_logs",
-        lambda *args, **kwargs: expected,
+        lambda *args, **kwargs: "\n".join(lines),
     )
 
     async with Client(server) as client:
@@ -311,12 +311,22 @@ async def test_get_pod_logs_truncates_large_output(monkeypatch):
 
     assert not result.is_error
 
-    response = result.content[0].text
+    notice, *kept = result.content[0].text.split("\n")
 
-    assert response.startswith("A" * MAX_LOG_CHARS)
-    assert len(response[:MAX_LOG_CHARS]) == MAX_LOG_CHARS
-    assert "[TRUNCATED:" in response
-    assert len(response) < len(expected)
+    assert notice.startswith("[TRUNCATED:")
+    assert kept == lines[-len(kept):]
+    assert MAX_LOG_CHARS - 20 < len("\n".join(kept)) <= MAX_LOG_CHARS
+
+
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_limit_log_output_keeps_end_of_single_long_line(end):
+    from agent.mcp_server import MAX_LOG_CHARS, limit_log_output
+
+    logs = "a" * MAX_LOG_CHARS + "the error" + end
+
+    assert limit_log_output(logs).endswith("the error" + end)
 
 
 

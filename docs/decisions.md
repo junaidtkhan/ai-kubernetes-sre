@@ -552,7 +552,8 @@ The agent uses `qwen3.5:4b` (Apache 2.0) served by Ollama on the developer's mac
 
 * A 4B model reasons less reliably than a large hosted model, so its reports need human review.
 * Investigations are slower than with a hosted model.
-* The context length is set explicitly in `ollama/Modelfile`, because Ollama's 4,096-token default would silently drop evidence.
+* The context length is set explicitly in `ollama/Modelfile`, because Ollama documents a default of only 4,096 tokens for this hardware. In a test on an M2 Mac, Ollama's MLX runner still used all of an 18,833-token prompt, so the setting is not a hard limit there.
+* Larger prompts make each step slower, so tool outputs are kept small.
 
 ---
 
