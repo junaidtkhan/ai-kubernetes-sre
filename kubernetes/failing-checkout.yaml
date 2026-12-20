@@ -37,6 +37,8 @@ spec:
             httpGet:
               path: /healthz
               port: http
+            # Give the service time to start, so that rollouts log no false warnings.
+            initialDelaySeconds: 5
             periodSeconds: 5
           securityContext:
             allowPrivilegeEscalation: false
