@@ -1,4 +1,5 @@
 import pytest
+from kubernetes.client.exceptions import ApiException
 from mcp import Client
 from agent import tools as k8s_tools
 from agent.mcp_server import server
@@ -22,6 +23,7 @@ async def test_mcp_tool_discovery():
         "get_deployment",
         "get_services",
         "get_endpoints",
+        "query_metrics",
     }
 
     assert tool_names == expected_tools
@@ -149,6 +151,63 @@ async def test_get_pods_propagates_tool_error(monkeypatch):
 
     assert result.is_error
 
+
+
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (404, "Not found: deployment 'app' in namespace 'demo'."),
+        (403, "Access denied: deployment 'app' in namespace 'demo'."),
+        (500, "Kubernetes API error (HTTP 500)"),
+    ],
+)
+@pytest.mark.anyio
+async def test_kubernetes_errors_are_explained(monkeypatch, status, message):
+    def mock_get_deployment(namespace, deployment_name):
+        raise ApiException(status=status, reason="raw reason")
+
+    monkeypatch.setattr(k8s_tools, "get_deployment", mock_get_deployment)
+
+    async with Client(server) as client:
+        result = await client.call_tool(
+            "get_deployment",
+            {"namespace": "demo", "deployment_name": "app"},
+        )
+
+    assert result.is_error
+    assert message in result.content[0].text
+
+
+
+
+def make_pod(labels, owners):
+    return SimpleNamespace(
+        metadata=SimpleNamespace(
+            labels=labels,
+            owner_references=[
+                SimpleNamespace(kind=kind, name=name) for kind, name in owners
+            ],
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("labels", "owners", "expected"),
+    [
+        (
+            {"pod-template-hash": "67878964d6"},
+            [("ReplicaSet", "checkout-service-67878964d6")],
+            "checkout-service",
+        ),
+        ({"app": "web"}, [("ReplicaSet", "web-abc")], None),
+        ({"app": "db"}, [("StatefulSet", "db")], None),
+        (None, [], None),
+    ],
+)
+def test_get_deployment_name(labels, owners, expected):
+    assert k8s_tools.get_deployment_name(make_pod(labels, owners)) == expected
 
 
 

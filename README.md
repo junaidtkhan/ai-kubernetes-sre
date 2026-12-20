@@ -1,6 +1,6 @@
 # AI Kubernetes SRE Agent
 
-An AI-powered Kubernetes incident investigation agent built with Python, Kubernetes, MCP, and an OpenAI-compatible LLM API.
+An AI-powered Kubernetes incident investigation agent built with Python, Kubernetes, MCP, and a local open-weight LLM served by Ollama.
 
 The agent investigates Kubernetes incidents using explicitly defined, read-only tools. It collects evidence, correlates workload state with logs and Kubernetes events, identifies likely root causes, and generates structured incident reports.
 
@@ -57,6 +57,7 @@ The agent can investigate infrastructure, but it cannot modify Kubernetes resour
 - Kubernetes incident investigation.
 - MCP-based tool discovery and invocation.
 - Seven explicitly defined read-only Kubernetes tools.
+- Prometheus metrics investigation through a fixed list of metrics.
 - Pod health, restart, and readiness inspection.
 - Container log and previous-container log retrieval.
 - Kubernetes event inspection.
@@ -72,15 +73,18 @@ The agent can investigate infrastructure, but it cannot modify Kubernetes resour
 
 | Tool | Purpose |
 |---|---|
-| `get_pods` | Inspect pods and their status |
+| `get_pods` | Inspect pods, their status, and their Deployments |
 | `get_pod_logs` | Retrieve container logs |
 | `describe_pod` | Inspect pod details and events |
 | `get_events` | Inspect namespace events |
 | `get_deployment` | Inspect deployment configuration |
 | `get_services` | Inspect Kubernetes Services |
 | `get_endpoints` | Inspect Service endpoints |
+| `query_metrics` | Inspect CPU, memory, and restart history from Prometheus |
 
-The MCP server delegates to the existing implementation in `agent/tools.py`.
+The MCP server delegates to the implementations in `agent/tools.py` and `agent/metrics.py`.
+
+`query_metrics` supports `cpu_usage`, `memory_usage`, `memory_limit_percent`, and `restarts`. The agent chooses from this list and cannot send its own PromQL.
 
 The AI discovers tools dynamically through MCP rather than maintaining a separate hardcoded Kubernetes tool implementation.
 
@@ -94,6 +98,7 @@ Security is enforced at multiple layers.
 4. **Secret redaction:** Sensitive deployment environment values and database credentials are sanitized.
 5. **Investigation limit:** The agent is limited to ten tool-call iterations.
 6. **Kubernetes RBAC:** The ServiceAccount cannot perform destructive operations.
+7. **Metrics scope:** Prometheus has no per-namespace authorization, so it stores workload metrics from the `demo` namespace only.
 
 The agent does not expose:
 
@@ -115,6 +120,8 @@ Kubernetes RBAC remains the final authorization boundary. Prompt instructions ar
 | Pod, event, Service, Endpoint lists | 100 records |
 | Events nested in pod descriptions | 50 records |
 | Log output | 20,000 characters |
+| Metric series | 20 series, 15 points each |
+| Metric time range | 5 to 360 minutes |
 | Agent investigation iterations | 10 |
 
 List responses include `total`, `returned`, and `truncated` metadata so the agent can identify incomplete evidence.
@@ -197,7 +204,9 @@ Structured Incident Report
 - Docker
 - Model Context Protocol (MCP)
 - OpenAI-compatible SDK
-- OpenRouter
+- Ollama
+- Prometheus
+- kube-state-metrics
 - pytest
 
 ## Project Structure
@@ -209,20 +218,26 @@ ai-kubernetes-sre/
 │   ├── kubernetes_client.py
 │   ├── mcp_adapter.py
 │   ├── mcp_server.py
+│   ├── metrics.py
 │   ├── prompts.py
 │   └── tools.py
+│
+├── ollama/
+│   └── Modelfile
 │
 ├── kubernetes/
 │   ├── namespace.yaml
 │   ├── checkout.yaml
 │   ├── broken-checkout.yaml
 │   ├── postgres.yaml
+│   ├── monitoring.yaml
 │   └── rbac.yaml
 │
 ├── tests/
 │   ├── test_agent.py
 │   ├── test_mcp_adapter.py
 │   ├── test_mcp_server.py
+│   ├── test_metrics.py
 │   └── test_tools.py
 │
 ├── docs/
@@ -242,7 +257,8 @@ ai-kubernetes-sre/
 - kubectl.
 - kind.
 - A local Kubernetes cluster.
-- An OpenRouter API key.
+- Ollama, with about 4 GB of free disk space for the model.
+- 16 GB of memory is recommended to run the model and the cluster together.
 
 The project has been developed and tested with Python 3.14 and a local kind cluster.
 
@@ -276,17 +292,18 @@ Create your local environment file from the example:
 cp .env.example .env
 ```
 
-Edit `.env` and provide your OpenRouter API key and restricted Kubernetes kubeconfig path:
+Edit `.env` and provide your restricted Kubernetes kubeconfig path:
 
 ```dotenv
-OPENROUTER_API_KEY=your_openrouter_api_key
+LLM_BASE_URL=http://localhost:11434/v1
+LLM_MODEL=sre-agent
 K8S_AUTH_MODE=local
 KUBECONFIG=/Users/your-username/.kube/ai-sre-agent-config
 ```
 
 The agent loads these variables automatically using `python-dotenv`.
 
-**Security:** Never commit `.env` or share your API key. The repository ignores local environment files.
+**Security:** Never commit `.env`. The repository ignores local environment files.
 
 ### 5. Create the local Kubernetes cluster
 
@@ -401,7 +418,51 @@ K8S_AUTH_MODE=incluster
 The Kubernetes client then uses the credentials mounted into the agent's Pod. `KUBECONFIG` is not required in this mode.
 
 
-### 8. Run the agent
+### 8. Start Prometheus
+
+Deploy Prometheus and kube-state-metrics using your administrator kubeconfig:
+
+```bash
+kubectl apply -f kubernetes/monitoring.yaml
+kubectl rollout status deployment/kube-state-metrics -n monitoring
+kubectl rollout status deployment/prometheus -n monitoring
+```
+
+Keep a port-forward running in a separate terminal while you use the agent:
+
+```bash
+kubectl port-forward -n monitoring svc/prometheus 9090:9090
+```
+
+The agent uses `http://localhost:9090` unless `PROMETHEUS_URL` is set. Without Prometheus, the agent can still investigate with the Kubernetes tools.
+
+To remove the metrics stack:
+
+```bash
+kubectl delete -f kubernetes/monitoring.yaml
+```
+
+### 9. Start the local model
+
+Install Ollama and keep the server running in a separate terminal:
+
+```bash
+brew install ollama
+ollama serve
+```
+
+Create the agent's model:
+
+```bash
+ollama pull qwen3.5:4b
+ollama create sre-agent -f ollama/Modelfile
+```
+
+`ollama/Modelfile` raises the context length to 16,384 tokens. Ollama's default on machines with less than 24 GB of GPU memory is 4,096 tokens, which is too small for an investigation.
+
+To use another OpenAI-compatible server, set `LLM_BASE_URL`, `LLM_MODEL`, and, if it needs one, `LLM_API_KEY`.
+
+### 10. Run the agent
 
 ```bash
 python -m agent.agent
@@ -420,7 +481,7 @@ pytest -q
 Latest verified result:
 
 ```text
-29 passed
+64 passed
 ```
 
 The tests cover:
@@ -434,6 +495,9 @@ The tests cover:
 - Secret redaction.
 - Output truncation.
 - Kubernetes tool behavior.
+- Prometheus queries, limits, and failures.
+
+The tests in `tests/test_tools.py` need the local cluster. The metrics tests do not need Prometheus.
 
 ## Project Milestones
 
@@ -442,7 +506,7 @@ The tests cover:
 | M1 | Local Kubernetes incident environment | Completed |
 | M2 | AI SRE investigation agent | Completed |
 | M3 | MCP tool server | Completed |
-| M4 | GKE and GCP observability | Planned |
+| M4 | Open source observability (Prometheus and Loki) | In progress |
 | M5 | Multi-agent SRE orchestration | Planned |
 | M6 | Human approval and controlled remediation | Planned |
 | M7 | Documentation, demo and portfolio | In progress |
@@ -455,9 +519,7 @@ See [docs/architecture.md](docs/architecture.md) for system architecture and [do
 
 The next planned stages include:
 
-- Deploying the agent environment to GKE.
-- Integrating Google Cloud Logging.
-- Integrating Cloud Monitoring metrics and alerts.
+- Adding Loki logs investigation on the local cluster.
 - Introducing specialized Kubernetes, Logs, and Metrics agents.
 - Building an orchestrator for cross-source incident analysis.
 - Introducing human-approved remediation workflows.

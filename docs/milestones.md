@@ -248,22 +248,37 @@ modify Kubernetes resources.
 
 ---
 
-# M4 — GKE + GCP Observability
+# M4 — Open Source Observability
 
-**Status: Planned**
+**Status: In progress**
 
-Move the environment from local Kubernetes to GKE and introduce cloud observability.
+Add metrics and logs investigation on the local kind cluster using only open source tools: Prometheus first, then Loki. No cloud provider is used. See ADR-016 in [decisions.md](decisions.md).
 
-### GKE
+## Phase 1: Local Prometheus Metrics
 
-* [ ] Create GKE environment
-* [ ] Deploy demo workload
-* [ ] Deploy incident scenario
-* [ ] Configure appropriate IAM
-* [ ] Configure Kubernetes RBAC
-* [ ] Reproduce the incident in GKE
+Add metrics investigation:
 
-### Cloud Logging
+```text
+query_metrics()
+```
+
+The agent can investigate:
+
+* CPU usage
+* Memory usage, in bytes and as a percentage of the limit
+* Container restarts
+
+Request rate, error rate, and latency are not available yet, because the demo workload does not expose application metrics.
+
+Tasks:
+
+* [x] Deploy Prometheus to the local kind cluster
+* [x] Implement a bounded, read-only `query_metrics()` tool
+* [x] Expose the tool through the MCP server
+* [x] Test the tool and validate it against the demo incident
+* [ ] Add application metrics (request rate, error rate, latency)
+
+## Phase 2: Local Logs with Loki
 
 Add a logs investigation capability:
 
@@ -273,30 +288,17 @@ query_logs()
 
 The agent should be able to correlate Kubernetes state with application and infrastructure logs.
 
-### Cloud Monitoring
+Tasks:
 
-Add metrics investigation:
+* [ ] Deploy Loki and a log collector to the local kind cluster
+* [ ] Implement a bounded, read-only `query_logs()` tool
+* [ ] Expose the tool through the MCP server
+* [ ] Test the tool and validate it against the demo incident
 
-```text
-query_metrics()
-```
+## Reproducible Local Setup
 
-The agent should investigate signals such as:
-
-* CPU
-* Memory
-* Restart rate
-* Request rate
-* Error rate
-* Latency
-
-### Infrastructure as Code
-
-* [ ] Terraform configuration
-* [ ] Reproducible GCP infrastructure
-* [ ] Document cost controls
-* [ ] Separate development/demo resources from production
-* [ ] Provide cleanup instructions
+* [ ] Keep the observability stack as manifests in the repository
+* [ ] Document setup and cleanup instructions
 
 ---
 
@@ -338,7 +340,7 @@ Investigates:
 * Application logs
 * Error patterns
 * Log timelines
-* Cloud Logging evidence
+* Loki log evidence
 
 ### Metrics Agent
 
@@ -450,7 +452,7 @@ Prepare the project for public demonstration and portfolio use.
 * [ ] Security tests
 * [ ] Integration tests
 * [ ] MCP tool tests
-* [ ] GKE integration tests
+* [ ] Observability integration tests
 
 ### Demo
 
@@ -492,8 +494,8 @@ Recovery verification
 | --------- | --------------------------------------- | -------- |
 | M1        | Local Kubernetes Incident Environment   | Complete |
 | M2        | AI SRE Investigation Agent              | Complete |
-| M3        | MCP Tool Server                         | Planned  |
-| M4        | GKE + GCP Logs + Metrics                | Planned  |
+| M3        | MCP Tool Server                         | Complete |
+| M4        | Open Source Metrics + Logs              | In progress |
 | M5        | Multi-Agent Orchestration               | Planned  |
 | M6        | Human Approval + Controlled Remediation | Planned  |
 | M7        | Documentation + Demo + Portfolio        | Planned  |
@@ -518,7 +520,7 @@ MCP Tool Server
       │
       ▼
 M4
-GKE + Logs + Metrics
+Prometheus Metrics + Loki Logs
       │
       ▼
 M5

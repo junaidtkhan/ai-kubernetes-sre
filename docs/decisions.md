@@ -15,10 +15,10 @@ kind provides:
 * A real Kubernetes environment
 * Fast cluster creation and deletion
 * Reproducible development
-* No GCP infrastructure cost
+* No cloud infrastructure cost
 * Easy local experimentation
 
-GKE will be introduced in a later milestone.
+The project stays on local Kubernetes. See ADR-016.
 
 ---
 
@@ -277,6 +277,8 @@ Multi-agent architecture should be added because it provides engineering value, 
 
 ## ADR-010: Introduce GKE and GCP Observability Later
 
+**Status:** The GKE and GCP plan is superseded by ADR-016. The staged progression still applies.
+
 ### Decision
 
 M1 and M2 use local Kubernetes. GKE, Cloud Logging, and Cloud Monitoring will be introduced in later milestones.
@@ -298,7 +300,7 @@ M3
 MCP Tool Server
       ↓
 M4
-GKE + Logs + Metrics
+Prometheus Metrics + Loki Logs
       ↓
 M5
 Multi-Agent Orchestration
@@ -505,6 +507,48 @@ is provided.
 * MCP introduces an additional process and protocol boundary.
 * The security model continues to rely on Kubernetes RBAC,
   rather than trusting the AI model or its prompts.
+
+---
+
+## ADR-016: Use Only Open Source, Local Observability
+
+### Decision
+
+M4 adds `query_metrics()` against Prometheus, then `query_logs()` against Loki, both on the local kind cluster.
+
+No cloud provider is used. This supersedes the GKE and GCP plan in ADR-010.
+
+### Why
+
+* The project has no budget for cloud infrastructure
+* Prometheus and Loki are open source and run on the local cluster
+* Anyone can reproduce the environment without a cloud account
+
+### Security Considerations
+
+* The agent picks from a fixed list of metrics and cannot send its own PromQL.
+* Prometheus has no per-namespace authorization. It stores workload metrics from the `demo` namespace only, so `query_metrics()` cannot bypass the agent's Role.
+* Prometheus needs cluster-level read access to kubelet metrics. This belongs to its own ServiceAccount, not to the agent.
+
+---
+
+## ADR-017: Run the Model Locally with Ollama
+
+### Decision
+
+The agent uses `qwen3.5:4b` (Apache 2.0) served by Ollama on the developer's machine, instead of a hosted model.
+
+### Why
+
+* No API key, account, or usage cost
+* Cluster logs, events, and configuration stay on the machine
+* At about 3.3 GB, the model fits on a 16 GB Mac beside the local cluster. The 9B variant is about 6.6 GB and would leave too little memory.
+
+### Consequences
+
+* A 4B model reasons less reliably than a large hosted model, so its reports need human review.
+* Investigations are slower than with a hosted model.
+* The context length is set explicitly in `ollama/Modelfile`, because Ollama's 4,096-token default would silently drop evidence.
 
 ---
 

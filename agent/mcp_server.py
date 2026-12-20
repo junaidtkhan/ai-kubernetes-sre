@@ -1,7 +1,11 @@
+from contextlib import contextmanager
+
+from kubernetes.client.exceptions import ApiException
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import StrictInt
 from pydantic import StrictBool
+from typing import Literal
 import re
 
 server = MCPServer("AI Kubernetes SRE")
@@ -10,6 +14,8 @@ server = MCPServer("AI Kubernetes SRE")
 
 MAX_LIST_ITEMS = 100
 MAX_LOG_CHARS = 20_000
+MAX_METRIC_SERIES = 20
+MAX_METRIC_MINUTES = 360
 
 
 def limit_list_output(items: list, limit: int = MAX_LIST_ITEMS) -> dict:
@@ -22,6 +28,24 @@ def limit_list_output(items: list, limit: int = MAX_LIST_ITEMS) -> dict:
         "returned": len(bounded_items),
         "truncated": total > limit,
     }
+
+
+
+
+@contextmanager
+def kubernetes_errors(target: str):
+    """Tell the agent why a Kubernetes request failed."""
+    try:
+        yield
+    except ApiException as exc:
+        if exc.status == 404:
+            message = f"Not found: {target}."
+        elif exc.status == 403:
+            message = f"Access denied: {target}."
+        else:
+            message = f"Kubernetes API error (HTTP {exc.status}): {target}."
+
+        raise ToolError(message) from exc
 
 
 
@@ -70,13 +94,14 @@ def validate_resource_name(name: str, resource_type: str) -> None:
 
 @server.tool()
 def get_pods(namespace: str) -> dict:
-    """List pods in a Kubernetes namespace."""
+    """List pods in a Kubernetes namespace, with the Deployment that manages each."""
 
     validate_namespace(namespace)
 
     from agent.tools import get_pods as k8s_get_pods
 
-    return limit_list_output(k8s_get_pods(namespace))
+    with kubernetes_errors(f"pods in namespace '{namespace}'"):
+        return limit_list_output(k8s_get_pods(namespace))
 
 
 
@@ -105,12 +130,13 @@ def get_pod_logs(
 
     from agent.tools import get_pod_logs as k8s_get_pod_logs
 
-    logs = k8s_get_pod_logs(
-        namespace,
-        pod_name,
-        tail_lines=tail_lines,
-        previous=previous,
-    )
+    with kubernetes_errors(f"logs of pod '{pod_name}' in namespace '{namespace}'"):
+        logs = k8s_get_pod_logs(
+            namespace,
+            pod_name,
+            tail_lines=tail_lines,
+            previous=previous,
+        )
 
     if len(logs) > MAX_LOG_CHARS:
         logs = (
@@ -134,7 +160,8 @@ def describe_pod(namespace: str, pod_name: str) -> dict:
 
     from agent.tools import describe_pod as k8s_describe_pod
 
-    result = k8s_describe_pod(namespace, pod_name)
+    with kubernetes_errors(f"pod '{pod_name}' in namespace '{namespace}'"):
+        result = k8s_describe_pod(namespace, pod_name)
 
     if isinstance(result, dict) and isinstance(result.get("events"), list):
         result["events"] = limit_list_output(
@@ -155,14 +182,18 @@ def get_events(namespace: str) -> dict:
 
     from agent.tools import get_events as k8s_get_events
 
-    return limit_list_output(k8s_get_events(namespace))
+    with kubernetes_errors(f"events in namespace '{namespace}'"):
+        return limit_list_output(k8s_get_events(namespace))
 
 
 
 
 @server.tool()
 def get_deployment(namespace: str, deployment_name: str) -> dict:
-    """Retrieve details about a Kubernetes deployment."""
+    """Retrieve details about a Kubernetes deployment.
+
+    Use the deployment name reported by get_pods.
+    """
 
     validate_namespace(namespace)
 
@@ -170,7 +201,10 @@ def get_deployment(namespace: str, deployment_name: str) -> dict:
 
     from agent.tools import get_deployment as k8s_get_deployment
 
-    return k8s_get_deployment(namespace, deployment_name)
+    with kubernetes_errors(
+        f"deployment '{deployment_name}' in namespace '{namespace}'"
+    ):
+        return k8s_get_deployment(namespace, deployment_name)
 
 
 
@@ -183,7 +217,8 @@ def get_services(namespace: str) -> dict:
 
     from agent.tools import get_services as k8s_get_services
 
-    return limit_list_output(k8s_get_services(namespace))
+    with kubernetes_errors(f"services in namespace '{namespace}'"):
+        return limit_list_output(k8s_get_services(namespace))
 
 
 
@@ -197,7 +232,61 @@ def get_endpoints(namespace: str) -> dict:
 
     from agent.tools import get_endpoints as k8s_get_endpoints
 
-    return limit_list_output(k8s_get_endpoints(namespace))
+    with kubernetes_errors(f"endpoints in namespace '{namespace}'"):
+        return limit_list_output(k8s_get_endpoints(namespace))
+
+
+
+
+@server.tool()
+def query_metrics(
+    namespace: str,
+    metric: Literal[
+        "cpu_usage",
+        "memory_usage",
+        "memory_limit_percent",
+        "restarts",
+    ],
+    pod_name: str | None = None,
+    minutes: StrictInt = 30,
+) -> dict:
+    """Query recent Prometheus metrics for the containers in a namespace.
+
+    Use this to see how a value changed over time, such as when restarts
+    began or whether memory approached its limit. Optionally filter by pod.
+    minutes is how far back to look (5 to 360). An empty series list means
+    no data was recorded; it does not mean the value was zero.
+    """
+
+    validate_namespace(namespace)
+
+    if pod_name is not None:
+        validate_resource_name(pod_name, "pod name")
+
+    if not 5 <= minutes <= MAX_METRIC_MINUTES:
+        raise ToolError(
+            "Invalid minutes: must be an integer between 5 and "
+            f"{MAX_METRIC_MINUTES}."
+        )
+
+    from agent import metrics
+
+    try:
+        result = metrics.query_metrics(
+            namespace,
+            metric,
+            pod_name=pod_name,
+            minutes=minutes,
+        )
+    except metrics.MetricsError as exc:
+        raise ToolError(str(exc)) from exc
+
+    result["series"] = limit_list_output(
+        result["series"],
+        limit=MAX_METRIC_SERIES,
+    )
+
+    return result
 
 
 

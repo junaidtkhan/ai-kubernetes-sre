@@ -5,6 +5,24 @@ from .kubernetes_client import KubernetesClient
 k8s = KubernetesClient()
 
 
+def get_deployment_name(pod) -> str | None:
+    """Return the Deployment that manages a pod, if there is one.
+
+    A Deployment names its ReplicaSets "<deployment>-<pod-template-hash>", so
+    the name can be read from the pod without access to ReplicaSets.
+    """
+    template_hash = (pod.metadata.labels or {}).get("pod-template-hash")
+
+    if not template_hash:
+        return None
+
+    for owner in pod.metadata.owner_references or []:
+        if owner.kind == "ReplicaSet" and owner.name.endswith(f"-{template_hash}"):
+            return owner.name.removesuffix(f"-{template_hash}")
+
+    return None
+
+
 def get_pods(namespace: str) -> list[dict]:
     pods = k8s.core.list_namespaced_pod(namespace=namespace)
 
@@ -25,6 +43,7 @@ def get_pods(namespace: str) -> list[dict]:
             {
                 "name": pod.metadata.name,
                 "namespace": pod.metadata.namespace,
+                "deployment": get_deployment_name(pod),
                 "phase": pod.status.phase,
                 "ready": ready,
                 "restarts": restart_count,

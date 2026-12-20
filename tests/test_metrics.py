@@ -1,0 +1,180 @@
+import json
+
+import pytest
+import requests
+from mcp import Client
+
+from agent import metrics
+from agent.mcp_server import MAX_METRIC_SERIES, server
+
+
+def make_series(pod, values):
+    return {
+        "metric": {"namespace": "demo", "pod": pod, "container": "app"},
+        "values": [[1_800_000_000 + i * 60, v] for i, v in enumerate(values)],
+    }
+
+
+class FakeResponse:
+    def __init__(self, body, status_code=200):
+        self.body = body
+        self.status_code = status_code
+
+    def json(self):
+        if isinstance(self.body, Exception):
+            raise self.body
+        return self.body
+
+
+@pytest.fixture
+def prometheus(monkeypatch):
+    """Replace the HTTP call and record the requests that were sent."""
+    calls = []
+    state = {"result": []}
+
+    def fake_get(url, params, timeout):
+        calls.append({"url": url, "params": params, "timeout": timeout})
+        return FakeResponse(
+            {"status": "success", "data": {"result": state["result"]}}
+        )
+
+    monkeypatch.setattr(metrics.requests, "get", fake_get)
+    state["calls"] = calls
+    return state
+
+
+async def call_query_metrics(**arguments):
+    async with Client(server) as client:
+        return await client.call_tool("query_metrics", arguments)
+
+
+def test_summarizes_and_orders_series_by_peak(prometheus):
+    prometheus["result"] = [
+        make_series("quiet", ["1", "1"]),
+        make_series("busy", ["2", "9", "4"]),
+    ]
+
+    result = metrics.query_metrics("demo", "restarts")
+
+    assert [item["pod"] for item in result["series"]] == ["busy", "quiet"]
+
+    busy = result["series"][0]
+    assert (busy["first"], busy["last"]) == (2, 4)
+    assert (busy["min"], busy["max"]) == (2, 9)
+    assert busy["max_at"] == busy["points"][1]["time"]
+
+
+def test_ignores_non_finite_values(prometheus):
+    prometheus["result"] = [
+        make_series("partial", ["NaN", "3", "+Inf"]),
+        make_series("empty", ["NaN"]),
+    ]
+
+    result = metrics.query_metrics("demo", "memory_limit_percent")
+
+    assert [item["pod"] for item in result["series"]] == ["partial"]
+    assert result["series"][0]["max"] == 3
+
+
+@pytest.mark.parametrize("metric", metrics.METRICS)
+def test_every_metric_is_scoped_to_namespace_and_pod(prometheus, metric):
+    metrics.query_metrics("demo", metric, pod_name="checkout-1")
+
+    query = prometheus["calls"][0]["params"]["query"]
+
+    assert query.count("{") == query.count('namespace="demo", pod="checkout-1"')
+    assert "__" not in query
+
+
+@pytest.mark.parametrize("minutes", [5, 30, 360])
+def test_number_of_points_is_bounded(prometheus, minutes):
+    metrics.query_metrics("demo", "cpu_usage", minutes=minutes)
+
+    params = prometheus["calls"][0]["params"]
+    points = (params["end"] - params["start"]) // params["step"] + 1
+
+    assert points <= metrics.MAX_POINTS
+
+
+def test_uses_configured_url_and_timeout(prometheus, monkeypatch):
+    monkeypatch.setenv("PROMETHEUS_URL", "http://prometheus.test:9090/")
+    monkeypatch.setenv("PROMETHEUS_TIMEOUT_SECONDS", "3")
+
+    metrics.query_metrics("demo", "cpu_usage")
+
+    call = prometheus["calls"][0]
+    assert call["url"] == "http://prometheus.test:9090/api/v1/query_range"
+    assert call["timeout"] == 3
+
+
+@pytest.mark.parametrize(
+    ("outcome", "message"),
+    [
+        (requests.ConnectionError("refused"), "unreachable"),
+        (requests.Timeout("slow"), "did not respond"),
+        (FakeResponse(ValueError("not json"), 502), "invalid response"),
+        (FakeResponse({"status": "error"}, 400), "HTTP 400"),
+    ],
+)
+@pytest.mark.anyio
+async def test_prometheus_failures_reach_the_agent(monkeypatch, outcome, message):
+    def fake_get(*args, **kwargs):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(metrics.requests, "get", fake_get)
+
+    result = await call_query_metrics(namespace="demo", metric="cpu_usage")
+
+    assert result.is_error
+    assert message in result.content[0].text
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"namespace": "INVALID"},
+        {"namespace": 'demo"} or vector(1)'},
+        {"pod_name": 'x"} or up{job="y'},
+        {"pod_name": ""},
+        {"metric": "up"},
+        {"metric": "sum(container_memory_working_set_bytes)"},
+        {"minutes": 4},
+        {"minutes": 361},
+        {"minutes": "30"},
+        {"minutes": True},
+    ],
+)
+@pytest.mark.anyio
+async def test_invalid_input_never_reaches_prometheus(prometheus, arguments):
+    result = await call_query_metrics(
+        **{"namespace": "demo", "metric": "cpu_usage", **arguments}
+    )
+
+    assert result.is_error
+    assert prometheus["calls"] == []
+
+
+@pytest.mark.anyio
+async def test_truncates_series(prometheus):
+    prometheus["result"] = [
+        make_series(f"pod-{i}", [str(i)]) for i in range(MAX_METRIC_SERIES + 5)
+    ]
+
+    result = await call_query_metrics(namespace="demo", metric="restarts")
+    series = json.loads(result.content[0].text)["series"]
+
+    assert series["total"] == MAX_METRIC_SERIES + 5
+    assert series["returned"] == MAX_METRIC_SERIES
+    assert series["truncated"] is True
+
+
+@pytest.mark.anyio
+async def test_schema_lists_every_supported_metric():
+    async with Client(server) as client:
+        tools = (await client.list_tools()).tools
+
+    schema = next(t for t in tools if t.name == "query_metrics").input_schema
+
+    assert schema["properties"]["metric"]["enum"] == list(metrics.METRICS)

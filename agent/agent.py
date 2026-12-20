@@ -16,6 +16,9 @@ from agent.mcp_adapter import (
 from dotenv import load_dotenv
 load_dotenv()
 
+DEFAULT_LLM_BASE_URL = "http://localhost:11434/v1"
+DEFAULT_LLM_MODEL = "sre-agent"
+
 client = None
 
 
@@ -24,8 +27,9 @@ def get_openai_client():
 
     if client is None:
         client = OpenAI(
-            api_key=os.environ["OPENROUTER_API_KEY"],
-            base_url="https://openrouter.ai/api/v1",
+            # The SDK requires a key, but Ollama ignores it.
+            api_key=os.getenv("LLM_API_KEY") or "ollama",
+            base_url=os.getenv("LLM_BASE_URL") or DEFAULT_LLM_BASE_URL,
         )
 
     return client
@@ -64,6 +68,8 @@ SYSTEM_PROMPT = (
     "- Inspect logs when a container is unhealthy or restarting. Use previous container logs when appropriate.\n"
     "- Correlate pod state, container exit state, logs, events, deployment configuration, Services, and endpoints.\n"
     "- A Running pod is not necessarily a healthy application. Check readiness and container state.\n"
+    "- Use query_metrics when timing or resource usage matters, such as when restarts began or whether memory approached its limit.\n"
+    "- Missing metrics are not evidence of zero usage or of health. If metrics are unavailable, say so and continue with Kubernetes evidence.\n"
     "- Do not claim service unavailability or customer impact without evidence of an affected Service, endpoint, or dependent workload.\n"
     "- Do not recommend changing unrelated resources.\n"
     "- Keep remediation focused on the proven root cause.\n"
@@ -124,7 +130,7 @@ async def ask_ai(question: str) -> str:
 
         for iteration in range(max_iterations):
             response = get_openai_client().chat.completions.create(
-                model="openrouter/free",
+                model=os.getenv("LLM_MODEL") or DEFAULT_LLM_MODEL,
                 messages=messages,
                 tools=tools,
             )

@@ -12,7 +12,7 @@ The agent can inspect Kubernetes resources, collect evidence, analyze incidents,
 
 It cannot directly modify Kubernetes resources.
 
-The project is built incrementally through multiple milestones, starting with a local Kubernetes incident environment and progressing toward an MCP-based, cloud-integrated SRE workflow.
+The project is built incrementally through multiple milestones, starting with a local Kubernetes incident environment and progressing toward an MCP-based SRE workflow with open source observability.
 
 ---
 
@@ -636,19 +636,18 @@ Future milestones may extend the architecture with:
                               │
                     ┌─────────┴─────────┐
                     │                   │
-               Kubernetes          Cloud APIs
+               Kubernetes         Observability
                     │                   │
                     ▼                   ▼
-                Kubernetes         GCP Logging
-                   API             Monitoring
+                Kubernetes         Prometheus
+                   API                Loki
 ```
 
 Future capabilities may include:
 
 * MCP-based tool serving
-* GKE deployment
-* GCP Cloud Logging integration
-* GCP Monitoring integration
+* Prometheus metrics integration
+* Loki logs integration
 * Multi-agent investigation
 * Human-approved remediation
 
