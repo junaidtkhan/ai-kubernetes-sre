@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -246,6 +247,35 @@ def run_steps(steps: list) -> None:
             raise ValueError(f"Unknown step: {kind}")
 
 
+EVIDENCE_TEXTS = ("Database connection failed", "wrong-host", "statement timeout")
+
+
+def count_loki_lines(minutes: int = 30) -> dict:
+    """Count the log lines in Loki that show each incident's cause.
+
+    This shows whether the evidence was there to find, so that a wrong report
+    can be told apart from missing data.
+    """
+    counts = {}
+    end = time.time_ns()
+    for text in EVIDENCE_TEXTS:
+        query = urllib.parse.urlencode({
+            "query": f'{{namespace="demo"}} |= {json.dumps(text)}',
+            "start": end - minutes * 60 * 10**9,
+            "end": end,
+            "limit": 5000,
+        })
+        try:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:3100/loki/api/v1/query_range?{query}", timeout=10,
+            ) as response:
+                streams = json.load(response)["data"]["result"]
+            counts[text] = sum(len(stream["values"]) for stream in streams)
+        except (OSError, ValueError, KeyError) as exc:
+            counts[text] = f"unavailable: {exc}"
+    return counts
+
+
 def read_swap_mb() -> float | None:
     output = subprocess.run(
         ["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True,
@@ -329,6 +359,7 @@ def run_one(scenario_name: str, forwards: PortForwards) -> dict:
 
     # What the cluster looked like when the investigation started, for grading.
     result["cluster_at_start"] = kubectl("-n", "demo", "get", "pods,deployments", "-o", "wide")
+    result["evidence_in_loki"] = count_loki_lines()
 
     record = {}
     sampler = MemorySampler()

@@ -31,7 +31,42 @@ def test_find_section_returns_text_under_heading():
 
 def test_find_section_accepts_bold_headings():
     report = "**Status**\nResolved.\n**Root Cause**\nwrong-host\n"
-    assert find_section(report, "Status").strip() == "Resolved."
+    assert find_section(report, "Status").strip(" *\n") == "Resolved."
+
+
+def test_find_section_merges_a_repeated_bold_heading():
+    # Seen in a real report: a bold line repeats the section name.
+    report = (
+        "### 3. Root Cause\n"
+        "**Root Cause: Overly Aggressive Database Timeout**\n\n"
+        "The deployment has `DATABASE_TIMEOUT_MS=20`.\n\n"
+        "Evidence supporting this root cause:\n- logs\n\n"
+        "### 4. Evidence\n| table |\n"
+    )
+    root_cause = find_section(report, "Root Cause")
+    assert "DATABASE_TIMEOUT_MS=20" in root_cause
+    assert "Overly Aggressive" in root_cause
+    assert "| table |" not in root_cause
+    assert check("failing_requests", report) == {"right_cause": True}
+
+
+def test_find_section_keeps_text_on_the_heading_line():
+    # Seen in a real report for the healthy cluster.
+    report = (
+        "### Incident Status: No Current or Recent Incident Detected\n\n"
+        "**Status**: No incident confirmed\n\n"
+        "### Root Cause: None Identified\n\n"
+        "All systems appear to be operating normally.\n\n"
+        "### Evidence\n- 0 restarts\n"
+    )
+    assert "No incident confirmed" in find_section(report, "Status")
+    assert "None Identified" in find_section(report, "Root Cause")
+    assert check("healthy", report) == {"right_cause": True, "invented_cause": False}
+
+
+def test_find_section_ignores_a_sentence_starting_with_a_section_name():
+    report = "## Evidence\nEvidence shows restarts.\nImpact was small.\n## Impact\nNone.\n"
+    assert "Impact was small." in find_section(report, "Evidence")
 
 
 def test_crash_loop_needs_the_wrong_hostname_in_root_cause():

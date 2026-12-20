@@ -34,18 +34,40 @@ NO_INCIDENT = re.compile(
 )
 
 
+_NAMES = "|".join(re.escape(section) for section in SECTIONS)
+HEADING = re.compile(
+    rf"^[ \t]*(?:#{{1,6}}[ \t]*(?:\d+\.[ \t]*)?|\*\*[ \t]*(?:\d+\.[ \t]*)?|\d+\.[ \t]*(?:\*\*)?)"
+    rf"({_NAMES})\b(.*)$",
+    re.I | re.M,
+)
+
+
 def find_section(report: str, name: str) -> str:
-    """Return the text under a section heading, or an empty string."""
-    names = "|".join(re.escape(section) for section in SECTIONS)
-    heading = re.compile(
-        rf"^[#*\s\d.]*({names})\b[^\n]*$", re.I | re.M,
-    )
-    matches = list(heading.finditer(report))
-    for index, match in enumerate(matches):
-        if match.group(1).lower() == name.lower():
-            end = matches[index + 1].start() if index + 1 < len(matches) else len(report)
-            return report[match.end():end]
-    return ""
+    """Return the text of a report section, or an empty string.
+
+    A heading is a Markdown heading, a bold line, or a numbered line that
+    starts with the section name, such as "### 3. Root Cause" or
+    "**Status**: Resolved". Text after the name on the same line belongs to
+    the section, and repeated headings of the same section are merged.
+    """
+    matches = [
+        (match.group(1).lower(), match)
+        for match in HEADING.finditer(report)
+    ]
+    parts = []
+    for index, (found, match) in enumerate(matches):
+        if found != name.lower():
+            continue
+        end = len(report)
+        for later, later_match in matches[index + 1:]:
+            if later != found:
+                end = later_match.start()
+                break
+        if parts and match.start() < parts[-1][1]:
+            continue
+        parts.append((match.start(2), end))
+    text = "\n".join(report[start:end] for start, end in parts)
+    return text if text.strip(" \n*:#-") else ""
 
 
 def check(scenario: str, report: str) -> dict:
