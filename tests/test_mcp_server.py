@@ -24,6 +24,7 @@ async def test_mcp_tool_discovery():
         "get_services",
         "get_endpoints",
         "query_metrics",
+        "query_logs",
     }
 
     assert tool_names == expected_tools

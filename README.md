@@ -58,6 +58,7 @@ The agent can investigate infrastructure, but it cannot modify Kubernetes resour
 - MCP-based tool discovery and invocation.
 - Seven explicitly defined read-only Kubernetes tools.
 - Prometheus metrics investigation through a fixed list of metrics.
+- Loki log search across restarts and deleted pods.
 - Pod health, restart, and readiness inspection.
 - Container log and previous-container log retrieval.
 - Kubernetes event inspection.
@@ -81,10 +82,13 @@ The agent can investigate infrastructure, but it cannot modify Kubernetes resour
 | `get_services` | Inspect Kubernetes Services |
 | `get_endpoints` | Inspect Service endpoints |
 | `query_metrics` | Inspect CPU, memory, and restart history from Prometheus |
+| `query_logs` | Search log history from Loki |
 
-The MCP server delegates to the implementations in `agent/tools.py` and `agent/metrics.py`.
+The MCP server delegates to the implementations in `agent/tools.py`, `agent/metrics.py`, and `agent/logs.py`.
 
 `query_metrics` supports `cpu_usage`, `memory_usage`, `memory_limit_percent`, and `restarts`. The agent chooses from this list and cannot send its own PromQL.
+
+`query_logs` filters by pod and by literal text. The agent cannot send its own LogQL.
 
 The AI discovers tools dynamically through MCP rather than maintaining a separate hardcoded Kubernetes tool implementation.
 
@@ -96,9 +100,9 @@ Security is enforced at multiple layers.
 2. **Input validation:** Invalid namespaces, resource names, and parameters are rejected.
 3. **Output controls:** Large responses are bounded and truncation is reported.
 4. **Secret redaction:** Sensitive deployment environment values and database credentials are sanitized.
-5. **Investigation limit:** The agent is limited to ten tool-call iterations.
+5. **Investigation limit:** The agent is limited to ten iterations. The last one is reserved for its report.
 6. **Kubernetes RBAC:** The ServiceAccount cannot perform destructive operations.
-7. **Metrics scope:** Prometheus has no per-namespace authorization, so it stores workload metrics from the `demo` namespace only.
+7. **Observability scope:** Prometheus and Loki have no per-namespace authorization here, so they store workload data from the `demo` namespace only.
 
 The agent does not expose:
 
@@ -121,7 +125,8 @@ Kubernetes RBAC remains the final authorization boundary. Prompt instructions ar
 | Events nested in pod descriptions | 50 records |
 | Log output | 20,000 characters |
 | Metric series | 20 series, 15 points each |
-| Metric time range | 5 to 360 minutes |
+| Log search | 200 lines, 1,000 characters each, 20,000 characters in total |
+| Metric and log search time range | 5 to 360 minutes |
 | Agent investigation iterations | 10 |
 
 List responses include `total`, `returned`, and `truncated` metadata so the agent can identify incomplete evidence.
@@ -207,6 +212,8 @@ Structured Incident Report
 - Ollama
 - Prometheus
 - kube-state-metrics
+- Loki
+- Fluent Bit
 - pytest
 
 ## Project Structure
@@ -219,6 +226,8 @@ ai-kubernetes-sre/
 │   ├── mcp_adapter.py
 │   ├── mcp_server.py
 │   ├── metrics.py
+│   ├── logs.py
+│   ├── query_api.py
 │   ├── prompts.py
 │   └── tools.py
 │
@@ -231,6 +240,7 @@ ai-kubernetes-sre/
 │   ├── broken-checkout.yaml
 │   ├── postgres.yaml
 │   ├── monitoring.yaml
+│   ├── logging.yaml
 │   └── rbac.yaml
 │
 ├── tests/
@@ -238,6 +248,7 @@ ai-kubernetes-sre/
 │   ├── test_mcp_adapter.py
 │   ├── test_mcp_server.py
 │   ├── test_metrics.py
+│   ├── test_logs.py
 │   └── test_tools.py
 │
 ├── docs/
@@ -418,28 +429,33 @@ K8S_AUTH_MODE=incluster
 The Kubernetes client then uses the credentials mounted into the agent's Pod. `KUBECONFIG` is not required in this mode.
 
 
-### 8. Start Prometheus
+### 8. Start Prometheus and Loki
 
-Deploy Prometheus and kube-state-metrics using your administrator kubeconfig:
+Deploy the metrics and logs stacks using your administrator kubeconfig:
 
 ```bash
-kubectl apply -f kubernetes/monitoring.yaml
+kubectl apply -f kubernetes/monitoring.yaml -f kubernetes/logging.yaml
 kubectl rollout status deployment/kube-state-metrics -n monitoring
 kubectl rollout status deployment/prometheus -n monitoring
+kubectl rollout status deployment/loki -n logging
+kubectl rollout status daemonset/fluent-bit -n logging
 ```
 
-Keep a port-forward running in a separate terminal while you use the agent:
+Keep both port-forwards running, each in its own terminal, while you use the agent:
 
 ```bash
 kubectl port-forward -n monitoring svc/prometheus 9090:9090
+kubectl port-forward -n logging svc/loki 3100:3100
 ```
 
-The agent uses `http://localhost:9090` unless `PROMETHEUS_URL` is set. Without Prometheus, the agent can still investigate with the Kubernetes tools.
+The agent uses these local addresses unless `PROMETHEUS_URL` or `LOKI_URL` is set. Without Prometheus or Loki, the agent can still investigate with the Kubernetes tools.
 
-To remove the metrics stack:
+Both stacks keep data for 24 hours, and lose it when their pods are deleted.
+
+To remove both stacks:
 
 ```bash
-kubectl delete -f kubernetes/monitoring.yaml
+kubectl delete -f kubernetes/monitoring.yaml -f kubernetes/logging.yaml
 ```
 
 ### 9. Start the local model
@@ -481,7 +497,7 @@ pytest -q
 Latest verified result:
 
 ```text
-64 passed
+89 passed
 ```
 
 The tests cover:
@@ -495,9 +511,9 @@ The tests cover:
 - Secret redaction.
 - Output truncation.
 - Kubernetes tool behavior.
-- Prometheus queries, limits, and failures.
+- Prometheus and Loki queries, limits, and failures.
 
-The tests in `tests/test_tools.py` need the local cluster. The metrics tests do not need Prometheus.
+The tests in `tests/test_tools.py` need the local cluster. The metrics and logs tests do not need Prometheus or Loki.
 
 ## Project Milestones
 
@@ -519,7 +535,7 @@ See [docs/architecture.md](docs/architecture.md) for system architecture and [do
 
 The next planned stages include:
 
-- Adding Loki logs investigation on the local cluster.
+- Adding application metrics such as request rate, error rate, and latency.
 - Introducing specialized Kubernetes, Logs, and Metrics agents.
 - Building an orchestrator for cross-source incident analysis.
 - Introducing human-approved remediation workflows.

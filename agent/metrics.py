@@ -1,14 +1,12 @@
 import json
 import math
-import os
 import time
 from datetime import datetime, timezone
 
-import requests
+from agent.query_api import get_query_result
 
 
 DEFAULT_PROMETHEUS_URL = "http://localhost:9090"
-DEFAULT_TIMEOUT_SECONDS = 10.0
 
 MAX_POINTS = 15
 MIN_WINDOW_SECONDS = 120
@@ -51,10 +49,6 @@ METRICS = {
 }
 
 
-class MetricsError(RuntimeError):
-    """Prometheus could not answer a metrics query."""
-
-
 def build_query(
     metric: str,
     namespace: str,
@@ -71,44 +65,6 @@ def build_query(
         .replace("__SELECTOR__", selector)
         .replace("__WINDOW__", f"{window_seconds}s")
     )
-
-
-def query_range(query: str, start: float, end: float, step: int) -> list[dict]:
-    url = os.getenv("PROMETHEUS_URL", DEFAULT_PROMETHEUS_URL).rstrip("/")
-
-    try:
-        timeout = float(
-            os.getenv("PROMETHEUS_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
-        )
-    except ValueError:
-        raise MetricsError(
-            "PROMETHEUS_TIMEOUT_SECONDS must be a number."
-        ) from None
-
-    try:
-        response = requests.get(
-            f"{url}/api/v1/query_range",
-            params={"query": query, "start": start, "end": end, "step": step},
-            timeout=timeout,
-        )
-        body = response.json()
-    except requests.Timeout:
-        raise MetricsError(
-            f"Prometheus did not respond within {timeout:g} seconds."
-        ) from None
-    except requests.ConnectionError:
-        raise MetricsError(
-            "Prometheus is unreachable. Check PROMETHEUS_URL and the port-forward."
-        ) from None
-    except (requests.RequestException, ValueError):
-        raise MetricsError("Prometheus returned an invalid response.") from None
-
-    if not isinstance(body, dict) or body.get("status") != "success":
-        raise MetricsError(
-            f"Prometheus rejected the query (HTTP {response.status_code})."
-        )
-
-    return body["data"]["result"]
 
 
 def format_time(timestamp: float) -> str:
@@ -164,11 +120,16 @@ def query_metrics(
     # The window covers at least one step, so spikes between points are kept.
     window = max(MIN_WINDOW_SECONDS, step)
 
-    result = query_range(
-        build_query(metric, namespace, pod_name, window),
-        start=end - duration,
-        end=end,
-        step=step,
+    result = get_query_result(
+        "Prometheus",
+        DEFAULT_PROMETHEUS_URL,
+        "/api/v1/query_range",
+        {
+            "query": build_query(metric, namespace, pod_name, window),
+            "start": end - duration,
+            "end": end,
+            "step": step,
+        },
     )
 
     series = [

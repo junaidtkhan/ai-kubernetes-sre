@@ -36,6 +36,11 @@ def get_openai_client():
 
 max_iterations = 10
 
+FINAL_REPORT_PROMPT = (
+    "You have no tool calls left. Write the final report now, using only the "
+    "evidence already collected. State what remains unverified."
+)
+
 SYSTEM_PROMPT = (
     "You are a Kubernetes SRE assistant. "
     "You have read-only access to Kubernetes through explicit tools. "
@@ -70,6 +75,7 @@ SYSTEM_PROMPT = (
     "- A Running pod is not necessarily a healthy application. Check readiness and container state.\n"
     "- Use query_metrics when timing or resource usage matters, such as when restarts began or whether memory approached its limit.\n"
     "- Missing metrics are not evidence of zero usage or of health. If metrics are unavailable, say so and continue with Kubernetes evidence.\n"
+    "- Use query_logs to search log history across restarts and deleted pods. When a failure is over or its pod was replaced, first search the whole namespace without pod_name. If it is unavailable, use get_pod_logs.\n"
     "- Do not claim service unavailability or customer impact without evidence of an affected Service, endpoint, or dependent workload.\n"
     "- Do not recommend changing unrelated resources.\n"
     "- Keep remediation focused on the proven root cause.\n"
@@ -129,11 +135,18 @@ async def ask_ai(question: str) -> str:
         allowed_tools = {tool["function"]["name"] for tool in tools}
 
         for iteration in range(max_iterations):
-            response = get_openai_client().chat.completions.create(
-                model=os.getenv("LLM_MODEL") or DEFAULT_LLM_MODEL,
-                messages=messages,
-                tools=tools,
-            )
+            request = {
+                "model": os.getenv("LLM_MODEL") or DEFAULT_LLM_MODEL,
+                "messages": messages,
+                "tools": tools,
+            }
+
+            # Keep the last iteration for the report, so the evidence is not lost.
+            if iteration == max_iterations - 1:
+                messages.append({"role": "user", "content": FINAL_REPORT_PROMPT})
+                del request["tools"]
+
+            response = get_openai_client().chat.completions.create(**request)
 
             message = response.choices[0].message
 

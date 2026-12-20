@@ -527,8 +527,10 @@ No cloud provider is used. This supersedes the GKE and GCP plan in ADR-010.
 ### Security Considerations
 
 * The agent picks from a fixed list of metrics and cannot send its own PromQL.
-* Prometheus has no per-namespace authorization. It stores workload metrics from the `demo` namespace only, so `query_metrics()` cannot bypass the agent's Role.
+* `query_logs()` accepts a pod name and literal text, and cannot send LogQL.
+* Prometheus and Loki have no per-namespace authorization here. They store workload data from the `demo` namespace only, so the agent cannot use them to bypass its Role.
 * Prometheus needs cluster-level read access to kubelet metrics. This belongs to its own ServiceAccount, not to the agent.
+* Fluent Bit runs as root with the node's `/var/log` mounted read-only, because container logs are readable by root only. It collects `demo` log files only and has no Kubernetes API access.
 
 ---
 

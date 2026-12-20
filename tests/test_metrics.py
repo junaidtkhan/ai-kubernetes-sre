@@ -38,7 +38,7 @@ def prometheus(monkeypatch):
             {"status": "success", "data": {"result": state["result"]}}
         )
 
-    monkeypatch.setattr(metrics.requests, "get", fake_get)
+    monkeypatch.setattr(requests, "get", fake_get)
     state["calls"] = calls
     return state
 
@@ -112,7 +112,9 @@ def test_uses_configured_url_and_timeout(prometheus, monkeypatch):
     [
         (requests.ConnectionError("refused"), "unreachable"),
         (requests.Timeout("slow"), "did not respond"),
-        (FakeResponse(ValueError("not json"), 502), "invalid response"),
+        (requests.TooManyRedirects("loop"), "request to Prometheus failed"),
+        (FakeResponse(ValueError("not json")), "invalid response"),
+        (FakeResponse({"status": "success"}), "invalid response"),
         (FakeResponse({"status": "error"}, 400), "HTTP 400"),
     ],
 )
@@ -123,7 +125,7 @@ async def test_prometheus_failures_reach_the_agent(monkeypatch, outcome, message
             raise outcome
         return outcome
 
-    monkeypatch.setattr(metrics.requests, "get", fake_get)
+    monkeypatch.setattr(requests, "get", fake_get)
 
     result = await call_query_metrics(namespace="demo", metric="cpu_usage")
 

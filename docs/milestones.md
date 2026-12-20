@@ -290,15 +290,15 @@ The agent should be able to correlate Kubernetes state with application and infr
 
 Tasks:
 
-* [ ] Deploy Loki and a log collector to the local kind cluster
-* [ ] Implement a bounded, read-only `query_logs()` tool
-* [ ] Expose the tool through the MCP server
-* [ ] Test the tool and validate it against the demo incident
+* [x] Deploy Loki and a log collector to the local kind cluster
+* [x] Implement a bounded, read-only `query_logs()` tool
+* [x] Expose the tool through the MCP server
+* [x] Test the tool and validate it against the demo incident
 
 ## Reproducible Local Setup
 
-* [ ] Keep the observability stack as manifests in the repository
-* [ ] Document setup and cleanup instructions
+* [x] Keep the observability stack as manifests in the repository
+* [x] Document setup and cleanup instructions
 
 ---
 

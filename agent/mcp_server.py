@@ -15,7 +15,9 @@ server = MCPServer("AI Kubernetes SRE")
 MAX_LIST_ITEMS = 100
 MAX_LOG_CHARS = 20_000
 MAX_METRIC_SERIES = 20
-MAX_METRIC_MINUTES = 360
+MAX_QUERY_MINUTES = 360
+MAX_LOG_LINES = 200
+MAX_LOG_FILTER_CHARS = 200
 
 
 def limit_list_output(items: list, limit: int = MAX_LIST_ITEMS) -> dict:
@@ -28,6 +30,16 @@ def limit_list_output(items: list, limit: int = MAX_LIST_ITEMS) -> dict:
         "returned": len(bounded_items),
         "truncated": total > limit,
     }
+
+
+
+
+def validate_minutes(minutes: int) -> None:
+    if not 5 <= minutes <= MAX_QUERY_MINUTES:
+        raise ToolError(
+            "Invalid minutes: must be an integer between 5 and "
+            f"{MAX_QUERY_MINUTES}."
+        )
 
 
 
@@ -263,13 +275,10 @@ def query_metrics(
     if pod_name is not None:
         validate_resource_name(pod_name, "pod name")
 
-    if not 5 <= minutes <= MAX_METRIC_MINUTES:
-        raise ToolError(
-            "Invalid minutes: must be an integer between 5 and "
-            f"{MAX_METRIC_MINUTES}."
-        )
+    validate_minutes(minutes)
 
     from agent import metrics
+    from agent.query_api import QueryError
 
     try:
         result = metrics.query_metrics(
@@ -278,13 +287,81 @@ def query_metrics(
             pod_name=pod_name,
             minutes=minutes,
         )
-    except metrics.MetricsError as exc:
+    except QueryError as exc:
         raise ToolError(str(exc)) from exc
 
     result["series"] = limit_list_output(
         result["series"],
         limit=MAX_METRIC_SERIES,
     )
+
+    return result
+
+
+
+
+@server.tool()
+def query_logs(
+    namespace: str,
+    pod_name: str | None = None,
+    contains: str | None = None,
+    minutes: StrictInt = 30,
+    limit: StrictInt = 100,
+) -> dict:
+    """Search recent log history from Loki across all pods in a namespace.
+
+    Unlike get_pod_logs, this covers every earlier restart and pods that have
+    been deleted. To investigate a past failure or a replaced pod, leave
+    pod_name out so that every pod is searched. Optionally filter by literal
+    text with contains (case-insensitive), such as "failed" or "error". minutes is how far back to look (5 to 360) and limit
+    is the number of lines (1 to 200). The newest lines are kept and returned
+    oldest first. No lines means nothing matched, not that a pod is healthy.
+    """
+
+    validate_namespace(namespace)
+
+    if pod_name is not None:
+        validate_resource_name(pod_name, "pod name")
+
+    if contains is not None and (
+        not 1 <= len(contains) <= MAX_LOG_FILTER_CHARS
+        or not contains.isprintable()
+    ):
+        raise ToolError(
+            "Invalid contains: must be 1 to "
+            f"{MAX_LOG_FILTER_CHARS} printable characters."
+        )
+
+    validate_minutes(minutes)
+
+    if not 1 <= limit <= MAX_LOG_LINES:
+        raise ToolError(
+            f"Invalid limit: must be an integer between 1 and {MAX_LOG_LINES}."
+        )
+
+    from agent import logs
+    from agent.query_api import QueryError
+
+    try:
+        result = logs.query_logs(
+            namespace,
+            pod_name=pod_name,
+            contains=contains,
+            minutes=minutes,
+            limit=limit,
+        )
+    except QueryError as exc:
+        raise ToolError(str(exc)) from exc
+
+    # Drop the oldest lines first if the text is still too large.
+    lines = result["lines"]
+    total_chars = sum(len(entry["line"]) for entry in lines)
+
+    while total_chars > MAX_LOG_CHARS:
+        total_chars -= len(lines.pop(0)["line"])
+        result["truncated"] = True
+
+    result["returned"] = len(lines)
 
     return result
 

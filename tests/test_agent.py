@@ -296,3 +296,25 @@ async def test_agent_stops_after_max_iterations(monkeypatch):
 
     assert len(fake_openai.requests) == agent.max_iterations
     assert len(fake_mcp.called_tools) == agent.max_iterations
+
+
+@pytest.mark.anyio
+async def test_agent_reports_on_last_iteration(monkeypatch):
+    fake_mcp = FakeMCP()
+    fake_openai = FakeOpenAI()
+    fake_openai.chat = FakeChat(fake_openai)
+
+    tool_call, report = fake_openai.responses
+    fake_openai.responses = [tool_call] * (agent.max_iterations - 1) + [report]
+
+    monkeypatch.setattr(agent, "Client", lambda params: fake_mcp)
+    monkeypatch.setattr(agent, "get_openai_client", lambda: fake_openai)
+
+    result = await agent.ask_ai("Investigate at length.")
+
+    assert result == "Checkout pod investigation complete."
+
+    *earlier, last = fake_openai.requests
+    assert all("tools" in request for request in earlier)
+    assert "tools" not in last
+    assert last["messages"][-1]["content"] == agent.FINAL_REPORT_PROMPT
