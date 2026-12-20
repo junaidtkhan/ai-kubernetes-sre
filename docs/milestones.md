@@ -296,6 +296,16 @@ Tasks:
 * [x] Expose the tool through the MCP server
 * [x] Test the tool and validate it against the demo incident
 
+## Local Model and Agent Reliability
+
+* [x] Run the agent on a local open-weight model with Ollama
+* [x] Reserve the last iteration for the report
+* [x] Explain failed Kubernetes lookups to the agent
+* [x] Reduce the size of tool outputs
+* [x] Add an incident where requests fail while the pod stays ready
+
+**Test result:** 101 tests passed.
+
 ## Reproducible Local Setup
 
 * [x] Keep the observability stack as manifests in the repository

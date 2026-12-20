@@ -11,34 +11,27 @@ The agent can investigate infrastructure, but it cannot modify Kubernetes resour
 ## Architecture
 
 ```text
-                  User
-                   |
-                   v
-              AI SRE Agent
-                   |
-                   v
-                MCP Client
-                   |
-               stdio transport
-                   |
-                   v
-                MCP Server
-                   |
-                   v
-           Existing Python Tools
-                agent/tools.py
-                   |
-                   v
-         Kubernetes Python Client
-                   |
-                   v
-             Kubernetes API
-                   |
-                   v
-             Kubernetes RBAC
-                   |
-                   v
-          Read-only Cluster Access
+                        User
+                         |
+                         v
+                   AI SRE Agent  <----->  Local model (Ollama)
+                    MCP Client
+                         |
+                  stdio transport
+                         |
+                         v
+                    MCP Server
+               9 read-only tools
+                         |
+        +----------------+----------------+
+        |                |                |
+        v                v                v
+  Kubernetes API    Prometheus          Loki
+  current state      metrics         log history
+        |                ^                ^
+        v                |                |
+  Kubernetes RBAC   kube-state-metrics,  Fluent Bit
+  read-only access  kubelet, checkout
 ```
 
 ### Components
@@ -48,9 +41,13 @@ The agent can investigate infrastructure, but it cannot modify Kubernetes resour
 | AI Agent | Investigation reasoning and orchestration |
 | MCP Client | Tool discovery and invocation |
 | MCP Server | Input validation and tool delegation |
-| Python Tools | Kubernetes API operations |
+| Python Tools | Kubernetes, Prometheus, and Loki queries |
 | Kubernetes RBAC | Enforces read-only permissions |
-| LLM Provider | Generates hypotheses and incident reports |
+| Prometheus | Stores metrics: resource usage, restarts, requests, errors, and latency |
+| kube-state-metrics | Turns pod state, such as restart counts, into metrics |
+| Loki | Stores log history, including logs from deleted pods |
+| Fluent Bit | Collects container logs and sends them to Loki |
+| Ollama | Runs the local model that chooses tools and writes the report |
 
 ## Features
 
@@ -536,7 +533,7 @@ The tests cover:
 - Error handling.
 - Secret redaction.
 - Output truncation.
-- Kubernetes tool behavior.
+- Kubernetes tool behavior and event grouping.
 - Prometheus and Loki queries, limits, and failures.
 
 The tests in `tests/test_tools.py` need the local cluster. The metrics and logs tests do not need Prometheus or Loki.
