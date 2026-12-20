@@ -204,7 +204,11 @@ def describe_pod(namespace: str, pod_name: str) -> dict:
 
 @server.tool()
 def get_events(namespace: str) -> dict:
-    """Retrieve Kubernetes events from a namespace."""
+    """Summarize Kubernetes events in a namespace, warnings first.
+
+    Routine events are grouped by reason: count is how many occurred, and
+    object and message show only the latest one.
+    """
 
     validate_namespace(namespace)
 
@@ -289,6 +293,10 @@ def query_metrics(
     its pod is healthy. Optionally filter by pod.
     minutes is how far back to look (5 to 360). An empty series list means
     no data was recorded; it does not mean the value was zero.
+
+    first_at and last_at show when data exists, so a pod whose last_at is in
+    the past has probably been replaced. Set pod_name to also get the
+    individual [time, value] points.
     """
 
     validate_namespace(namespace)

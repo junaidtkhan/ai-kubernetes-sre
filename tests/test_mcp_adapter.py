@@ -104,3 +104,19 @@ def test_mcp_result_to_text_handles_empty_result():
     assert converted == {
         "error": "MCP tool returned no usable content."
     }
+
+
+def test_mcp_result_to_text_compacts_json_only():
+    result = SimpleNamespace(
+        is_error=False,
+        structured_content=None,
+        content=[
+            SimpleNamespace(text='{\n  "name": "café",\n  "ready": true\n}'),
+            SimpleNamespace(text="12  not json"),
+            SimpleNamespace(text="1.0"),
+        ],
+    )
+
+    assert mcp_result_to_text(result) == (
+        '{"name":"café","ready":true}\n12  not json\n1.0'
+    )

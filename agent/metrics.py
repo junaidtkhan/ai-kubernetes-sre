@@ -120,8 +120,10 @@ def summarize_series(series: dict) -> dict | None:
         "min": round(min(values), 4),
         "max": round(peak, 4),
         "max_at": format_time(peak_time),
+        "first_at": format_time(points[0][0]),
+        "last_at": format_time(points[-1][0]),
         "points": [
-            {"time": format_time(timestamp), "value": round(value, 4)}
+            [format_time(timestamp), round(value, 4)]
             for timestamp, value in points
         ],
     }
@@ -135,7 +137,8 @@ def query_metrics(
 ) -> dict:
     """Return one metric per container over a recent time range.
 
-    Series are ordered by their peak value, highest first.
+    Series are ordered by their peak value, highest first. Individual points
+    are included only for a single pod, to keep namespace overviews small.
     """
     if metric not in METRICS:
         raise ValueError(f"Unsupported metric: {metric}")
@@ -164,6 +167,10 @@ def query_metrics(
         if summary is not None
     ]
     series.sort(key=lambda item: item["max"], reverse=True)
+
+    if pod_name is None:
+        for item in series:
+            del item["points"]
 
     return {
         "metric": metric,

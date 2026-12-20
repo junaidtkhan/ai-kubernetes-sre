@@ -77,7 +77,7 @@ The agent can investigate infrastructure, but it cannot modify Kubernetes resour
 | `get_pods` | Inspect pods, their status, and their Deployments |
 | `get_pod_logs` | Retrieve container logs |
 | `describe_pod` | Inspect pod details and events |
-| `get_events` | Inspect namespace events |
+| `get_events` | Summarize namespace events, warnings first |
 | `get_deployment` | Inspect deployment configuration |
 | `get_services` | Inspect Kubernetes Services |
 | `get_endpoints` | Inspect Service endpoints |
@@ -124,7 +124,7 @@ Kubernetes RBAC remains the final authorization boundary. Prompt instructions ar
 | Pod, event, Service, Endpoint lists | 100 records |
 | Events nested in pod descriptions | 50 records |
 | Pod log output | Newest 6,000 characters |
-| Metric series | 20 series, 15 points each |
+| Metric series | 20 series, with 15 points each when a pod is named |
 | Log search | Newest 200 lines, 1,000 characters each, 6,000 characters in total |
 | Metric and log search time range | 5 to 360 minutes |
 | Agent investigation iterations | 10 |
@@ -265,6 +265,7 @@ ai-kubernetes-sre/
 │   ├── test_mcp_server.py
 │   ├── test_metrics.py
 │   ├── test_logs.py
+│   ├── test_events.py
 │   └── test_tools.py
 │
 ├── docs/
@@ -522,7 +523,7 @@ pytest -q
 Latest verified result:
 
 ```text
-94 passed
+101 passed
 ```
 
 The tests cover:

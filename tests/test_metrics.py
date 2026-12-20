@@ -54,14 +54,25 @@ def test_summarizes_and_orders_series_by_peak(prometheus):
         make_series("busy", ["2", "9", "4"]),
     ]
 
-    result = metrics.query_metrics("demo", "restarts")
+    result = metrics.query_metrics("demo", "restarts", pod_name="any")
 
     assert [item["pod"] for item in result["series"]] == ["busy", "quiet"]
 
     busy = result["series"][0]
     assert (busy["first"], busy["last"]) == (2, 4)
     assert (busy["min"], busy["max"]) == (2, 9)
-    assert busy["max_at"] == busy["points"][1]["time"]
+    assert busy["points"][1] == [busy["max_at"], 9]
+    assert busy["first_at"] == busy["points"][0][0]
+    assert busy["last_at"] == busy["points"][-1][0]
+
+
+def test_namespace_overview_leaves_out_points(prometheus):
+    prometheus["result"] = [make_series("busy", ["2", "9", "4"])]
+
+    series = metrics.query_metrics("demo", "restarts")["series"][0]
+
+    assert "points" not in series
+    assert series["max"] == 9
 
 
 def test_ignores_non_finite_values(prometheus):

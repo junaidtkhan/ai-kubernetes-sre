@@ -23,6 +23,19 @@ def mcp_tools_to_openai(mcp_tools: list) -> list[dict]:
 
 
 
+def compact_json(text: str) -> str:
+    """Remove indentation from JSON, which only costs the model time."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return text
+
+    if not isinstance(value, (dict, list)):
+        return text
+
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
 def mcp_result_to_text(result) -> str:
     """Convert an MCP tool result into JSON text for the LLM."""
 
@@ -42,7 +55,7 @@ def mcp_result_to_text(result) -> str:
         return json.dumps(result.structured_content)
 
     if text_blocks:
-        return "\n".join(text_blocks)
+        return "\n".join(compact_json(text) for text in text_blocks)
 
     return json.dumps({
         "error": "MCP tool returned no usable content."

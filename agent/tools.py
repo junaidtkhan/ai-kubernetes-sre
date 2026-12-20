@@ -133,19 +133,60 @@ def describe_pod(namespace: str, pod_name: str) -> dict:
         "events": event_results,
     }
 
+def format_event_time(value) -> str | None:
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ") if value else None
+
+
+def summarize_events(events: list) -> list[dict]:
+    """Group events, with warnings first and then the most recent.
+
+    Warnings are grouped only when the object and message are the same. Routine
+    events are grouped by reason, and show the latest object and message.
+    """
+    groups = {}
+
+    for event in events:
+        target = event.involved_object
+        first = event.first_timestamp or event.event_time
+        last = event.last_timestamp or event.event_time or first
+        key = (event.type, event.reason, target.kind)
+
+        if event.type != "Normal":
+            key += (target.name, event.message)
+
+        groups.setdefault(key, []).append((event, first, last))
+
+    results = []
+
+    for group in groups.values():
+        first_times = [first for _, first, _ in group if first]
+        last_times = [last for _, _, last in group if last]
+        latest = max(group, key=lambda item: format_event_time(item[2]) or "")[0]
+
+        results.append(
+            {
+                "type": latest.type,
+                "reason": latest.reason,
+                "count": sum(event.count or 1 for event, _, _ in group),
+                "first_seen": format_event_time(min(first_times, default=None)),
+                "last_seen": format_event_time(max(last_times, default=None)),
+                "object": f"{latest.involved_object.kind}/{latest.involved_object.name}",
+                "message": latest.message,
+            }
+        )
+
+    results.sort(key=lambda item: item["last_seen"] or "", reverse=True)
+    results.sort(key=lambda item: item["type"] == "Normal")
+
+    return results
+
+
 def get_events(namespace: str) -> list[dict]:
     events = k8s.core.list_namespaced_event(
         namespace=namespace,
     )
 
-    return [
-        {
-            "type": event.type,
-            "reason": event.reason,
-            "message": event.message,
-        }
-        for event in events.items
-    ]
+    return summarize_events(events.items)
 
 def get_deployment(namespace: str, deployment_name: str) -> dict:
     deployment = k8s.apps.read_namespaced_deployment(
