@@ -5,6 +5,24 @@ from .kubernetes_client import KubernetesClient
 k8s = KubernetesClient()
 
 
+def get_deployment_name(pod) -> str | None:
+    """Return the Deployment that manages a pod, if there is one.
+
+    A Deployment names its ReplicaSets "<deployment>-<pod-template-hash>", so
+    the name can be read from the pod without access to ReplicaSets.
+    """
+    template_hash = (pod.metadata.labels or {}).get("pod-template-hash")
+
+    if not template_hash:
+        return None
+
+    for owner in pod.metadata.owner_references or []:
+        if owner.kind == "ReplicaSet" and owner.name.endswith(f"-{template_hash}"):
+            return owner.name.removesuffix(f"-{template_hash}")
+
+    return None
+
+
 def get_pods(namespace: str) -> list[dict]:
     pods = k8s.core.list_namespaced_pod(namespace=namespace)
 
@@ -25,6 +43,7 @@ def get_pods(namespace: str) -> list[dict]:
             {
                 "name": pod.metadata.name,
                 "namespace": pod.metadata.namespace,
+                "deployment": get_deployment_name(pod),
                 "phase": pod.status.phase,
                 "ready": ready,
                 "restarts": restart_count,
@@ -114,19 +133,60 @@ def describe_pod(namespace: str, pod_name: str) -> dict:
         "events": event_results,
     }
 
+def format_event_time(value) -> str | None:
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ") if value else None
+
+
+def summarize_events(events: list) -> list[dict]:
+    """Group events, with warnings first and then the most recent.
+
+    Warnings are grouped only when the object and message are the same. Routine
+    events are grouped by reason, and show the latest object and message.
+    """
+    groups = {}
+
+    for event in events:
+        target = event.involved_object
+        first = event.first_timestamp or event.event_time
+        last = event.last_timestamp or event.event_time or first
+        key = (event.type, event.reason, target.kind)
+
+        if event.type != "Normal":
+            key += (target.name, event.message)
+
+        groups.setdefault(key, []).append((event, first, last))
+
+    results = []
+
+    for group in groups.values():
+        first_times = [first for _, first, _ in group if first]
+        last_times = [last for _, _, last in group if last]
+        latest = max(group, key=lambda item: format_event_time(item[2]) or "")[0]
+
+        results.append(
+            {
+                "type": latest.type,
+                "reason": latest.reason,
+                "count": sum(event.count or 1 for event, _, _ in group),
+                "first_seen": format_event_time(min(first_times, default=None)),
+                "last_seen": format_event_time(max(last_times, default=None)),
+                "object": f"{latest.involved_object.kind}/{latest.involved_object.name}",
+                "message": latest.message,
+            }
+        )
+
+    results.sort(key=lambda item: item["last_seen"] or "", reverse=True)
+    results.sort(key=lambda item: item["type"] == "Normal")
+
+    return results
+
+
 def get_events(namespace: str) -> list[dict]:
     events = k8s.core.list_namespaced_event(
         namespace=namespace,
     )
 
-    return [
-        {
-            "type": event.type,
-            "reason": event.reason,
-            "message": event.message,
-        }
-        for event in events.items
-    ]
+    return summarize_events(events.items)
 
 def get_deployment(namespace: str, deployment_name: str) -> dict:
     deployment = k8s.apps.read_namespaced_deployment(

@@ -1,0 +1,242 @@
+# Local logs stack for the demo cluster: Loki and Fluent Bit.
+#
+# Only logs from the demo namespace are collected. Loki runs without
+# authentication, so collecting more would let the agent read data that its
+# own Role does not allow.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: logging
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-config
+  namespace: logging
+data:
+  loki.yaml: |
+    auth_enabled: false
+
+    server:
+      http_listen_port: 3100
+      log_level: warn
+
+    common:
+      path_prefix: /loki
+      replication_factor: 1
+      ring:
+        instance_addr: 127.0.0.1
+        kvstore:
+          store: inmemory
+      storage:
+        filesystem:
+          chunks_directory: /loki/chunks
+          rules_directory: /loki/rules
+
+    schema_config:
+      configs:
+        - from: "2026-01-01"
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index:
+            prefix: index_
+            period: 24h
+
+    compactor:
+      working_directory: /loki/compactor
+      retention_enabled: true
+      delete_request_store: filesystem
+
+    limits_config:
+      retention_period: 24h
+
+    # Do not send usage statistics to Grafana.
+    analytics:
+      reporting_enabled: false
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loki
+  namespace: logging
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: loki
+  template:
+    metadata:
+      labels:
+        app: loki
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: loki
+          image: grafana/loki:3.7.11
+          args:
+            - -config.file=/etc/loki/loki.yaml
+          ports:
+            - name: http
+              containerPort: 3100
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+            limits:
+              memory: "384Mi"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loki
+            - name: data
+              mountPath: /loki
+      volumes:
+        - name: config
+          configMap:
+            name: loki-config
+        # Logs are lost when the pod is deleted, which is fine for a demo.
+        - name: data
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki
+  namespace: logging
+spec:
+  selector:
+    app: loki
+  ports:
+    - name: http
+      port: 3100
+      targetPort: http
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluent-bit-config
+  namespace: logging
+data:
+  # Log files are named <pod>_<namespace>_<container>-<container id>.log, so no
+  # Kubernetes API access is needed to label them.
+  parsers.conf: |
+    [PARSER]
+        Name   log_path
+        Format regex
+        Regex  ^/var/log/containers/(?<pod>[^_]+)_(?<namespace>[^_]+)_(?<container>.+)-[0-9a-f]{64}\.log$
+
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush        2
+        Log_Level    warn
+        Parsers_File /fluent-bit/config/parsers.conf
+
+    [INPUT]
+        Name             tail
+        Path             /var/log/containers/*_demo_*.log
+        Path_Key         file
+        multiline.parser cri
+        Read_from_Head   On
+        # Containers in a crash loop are short-lived, so look for files often.
+        Refresh_Interval 5
+        DB               /state/tail.db
+        Mem_Buf_Limit    5MB
+
+    [FILTER]
+        Name         parser
+        Match        *
+        Key_Name     file
+        Parser       log_path
+        Reserve_Data On
+
+    [FILTER]
+        Name          record_modifier
+        Match         *
+        Allowlist_key log
+        Allowlist_key stream
+        Allowlist_key namespace
+        Allowlist_key pod
+        Allowlist_key container
+
+    [OUTPUT]
+        Name            loki
+        Match           *
+        Host            loki.logging.svc
+        Port            3100
+        Labels          job=fluent-bit
+        Label_Keys      $namespace,$pod,$container,$stream
+        Remove_Keys     namespace,pod,container,stream
+        Drop_Single_Key raw
+        Retry_Limit     10
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+  namespace: logging
+spec:
+  selector:
+    matchLabels:
+      app: fluent-bit
+  template:
+    metadata:
+      labels:
+        app: fluent-bit
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: fluent-bit
+          image: fluent/fluent-bit:5.2.2
+          args:
+            - --config=/fluent-bit/config/fluent-bit.conf
+          securityContext:
+            # Container log files are readable by root only.
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              memory: "96Mi"
+          volumeMounts:
+            - name: config
+              mountPath: /fluent-bit/config
+            - name: logs
+              mountPath: /var/log
+              readOnly: true
+            - name: state
+              mountPath: /state
+      volumes:
+        - name: config
+          configMap:
+            name: fluent-bit-config
+        - name: logs
+          hostPath:
+            path: /var/log
+        - name: state
+          emptyDir: {}

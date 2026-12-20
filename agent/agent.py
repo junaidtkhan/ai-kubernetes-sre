@@ -16,6 +16,9 @@ from agent.mcp_adapter import (
 from dotenv import load_dotenv
 load_dotenv()
 
+DEFAULT_LLM_BASE_URL = "http://localhost:11434/v1"
+DEFAULT_LLM_MODEL = "sre-agent"
+
 client = None
 
 
@@ -24,13 +27,19 @@ def get_openai_client():
 
     if client is None:
         client = OpenAI(
-            api_key=os.environ["OPENROUTER_API_KEY"],
-            base_url="https://openrouter.ai/api/v1",
+            # The SDK requires a key, but Ollama ignores it.
+            api_key=os.getenv("LLM_API_KEY") or "ollama",
+            base_url=os.getenv("LLM_BASE_URL") or DEFAULT_LLM_BASE_URL,
         )
 
     return client
 
 max_iterations = 10
+
+FINAL_REPORT_PROMPT = (
+    "You have no tool calls left. Write the final report now, using only the "
+    "evidence already collected. State what remains unverified."
+)
 
 SYSTEM_PROMPT = (
     "You are a Kubernetes SRE assistant. "
@@ -52,7 +61,6 @@ SYSTEM_PROMPT = (
     "- A root cause must be supported by direct evidence connecting it to the observed failure.\n"
     "- Treat configuration values as observations until their causal relationship to the failure is established.\n"
     "- Never identify a container image as faulty merely because its name looks unusual for the workload.\n"
-    "- In this demo, postgres:16 is intentional for the checkout container. It provides pg_isready for the simulated application. Do not recommend changing this image unless evidence directly demonstrates an image-related failure.\n"
     "- When logs show a failed database connection, compare the hostname in DATABASE_URL with the actual Kubernetes Service names and configuration.\n"
     "- A hostname that does not match a known Service is a configuration mismatch. Do not automatically call it a DNS failure.\n"
     "- Do not claim DNS or network failure without direct supporting evidence.\n"
@@ -64,6 +72,10 @@ SYSTEM_PROMPT = (
     "- Inspect logs when a container is unhealthy or restarting. Use previous container logs when appropriate.\n"
     "- Correlate pod state, container exit state, logs, events, deployment configuration, Services, and endpoints.\n"
     "- A Running pod is not necessarily a healthy application. Check readiness and container state.\n"
+    "- Use query_metrics when timing or resource usage matters, such as when restarts began or whether memory approached its limit.\n"
+    "- A Ready pod can still serve slow or failing requests. If no pod is unhealthy, check error_percent, latency_p95, and request_rate, then look for the reason in logs and deployment configuration.\n"
+    "- Missing metrics are not evidence of zero usage or of health. If metrics are unavailable, say so and continue with Kubernetes evidence.\n"
+    "- Use query_logs to search log history across restarts and deleted pods. When a failure is over or its pod was replaced, first search the whole namespace without pod_name. If it is unavailable, use get_pod_logs.\n"
     "- Do not claim service unavailability or customer impact without evidence of an affected Service, endpoint, or dependent workload.\n"
     "- Do not recommend changing unrelated resources.\n"
     "- Keep remediation focused on the proven root cause.\n"
@@ -123,11 +135,18 @@ async def ask_ai(question: str) -> str:
         allowed_tools = {tool["function"]["name"] for tool in tools}
 
         for iteration in range(max_iterations):
-            response = get_openai_client().chat.completions.create(
-                model="openrouter/free",
-                messages=messages,
-                tools=tools,
-            )
+            request = {
+                "model": os.getenv("LLM_MODEL") or DEFAULT_LLM_MODEL,
+                "messages": messages,
+                "tools": tools,
+            }
+
+            # Keep the last iteration for the report, so the evidence is not lost.
+            if iteration == max_iterations - 1:
+                messages.append({"role": "user", "content": FINAL_REPORT_PROMPT})
+                del request["tools"]
+
+            response = get_openai_client().chat.completions.create(**request)
 
             message = response.choices[0].message
 

@@ -93,6 +93,32 @@ class FakeChat:
         )
 
 
+def test_llm_client_defaults_to_local_ollama(monkeypatch):
+    monkeypatch.setattr(agent, "client", None)
+    for name in ("LLM_BASE_URL", "LLM_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    # Keys for hosted providers must not be sent to the local server.
+    monkeypatch.setenv("OPENAI_API_KEY", "hosted-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "hosted-key")
+
+    llm = agent.get_openai_client()
+
+    assert str(llm.base_url) == "http://localhost:11434/v1/"
+    assert llm.api_key == "ollama"
+
+
+def test_llm_client_uses_configured_server(monkeypatch):
+    monkeypatch.setattr(agent, "client", None)
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm.test/v1")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+
+    llm = agent.get_openai_client()
+
+    assert str(llm.base_url) == "http://llm.test/v1/"
+    assert llm.api_key == "test-key"
+
+
 @pytest.mark.anyio
 async def test_agent_discovers_and_executes_mcp_tool(monkeypatch):
     fake_mcp = FakeMCP()
@@ -270,3 +296,25 @@ async def test_agent_stops_after_max_iterations(monkeypatch):
 
     assert len(fake_openai.requests) == agent.max_iterations
     assert len(fake_mcp.called_tools) == agent.max_iterations
+
+
+@pytest.mark.anyio
+async def test_agent_reports_on_last_iteration(monkeypatch):
+    fake_mcp = FakeMCP()
+    fake_openai = FakeOpenAI()
+    fake_openai.chat = FakeChat(fake_openai)
+
+    tool_call, report = fake_openai.responses
+    fake_openai.responses = [tool_call] * (agent.max_iterations - 1) + [report]
+
+    monkeypatch.setattr(agent, "Client", lambda params: fake_mcp)
+    monkeypatch.setattr(agent, "get_openai_client", lambda: fake_openai)
+
+    result = await agent.ask_ai("Investigate at length.")
+
+    assert result == "Checkout pod investigation complete."
+
+    *earlier, last = fake_openai.requests
+    assert all("tools" in request for request in earlier)
+    assert "tools" not in last
+    assert last["messages"][-1]["content"] == agent.FINAL_REPORT_PROMPT

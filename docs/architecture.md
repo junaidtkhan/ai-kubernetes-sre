@@ -12,7 +12,7 @@ The agent can inspect Kubernetes resources, collect evidence, analyze incidents,
 
 It cannot directly modify Kubernetes resources.
 
-The project is built incrementally through multiple milestones, starting with a local Kubernetes incident environment and progressing toward an MCP-based, cloud-integrated SRE workflow.
+The project is built incrementally through multiple milestones, starting with a local Kubernetes incident environment and progressing toward an MCP-based SRE workflow with open source observability.
 
 ---
 
@@ -49,7 +49,7 @@ M1 provides a small, reproducible Kubernetes environment for testing AI-powered 
 
 ### checkout-service
 
-A small diagnostic workload representing an application that depends on PostgreSQL.
+A small web service that records an order in PostgreSQL for each request and exposes Prometheus metrics. Its source is in `checkout/`.
 
 Its healthy configuration connects to:
 
@@ -57,7 +57,7 @@ Its healthy configuration connects to:
 postgres:5432
 ```
 
-The application remains running after successfully connecting to PostgreSQL.
+The application serves requests after successfully connecting to PostgreSQL. `checkout-traffic` sends it about two requests per second.
 
 ### PostgreSQL
 
@@ -88,6 +88,8 @@ CrashLoopBackOff
 ```
 
 This provides a deterministic and reproducible incident for testing the SRE investigation workflow.
+
+`failing-checkout.yaml` creates a second incident. It sets `DATABASE_TIMEOUT_MS` to 20, which is shorter than the order query of about 50 ms. Requests are retried and then fail with HTTP 500, while the pod stays ready. This incident is visible in metrics and logs, but not in pod status.
 
 ## Incident Investigation
 
@@ -444,9 +446,7 @@ The resulting root cause is:
 Invalid database hostname configured in DATABASE_URL.
 ```
 
-The container image `postgres:16` may be unusual for a checkout service, but it is not identified as the root cause unless available evidence directly demonstrates that it causes the observed failure.
-
-This distinction is important because an SRE investigation should prioritize causal evidence over assumptions.
+This distinction between evidence and assumption is important because an SRE investigation should prioritize causal evidence over assumptions.
 
 ---
 
@@ -619,44 +619,6 @@ The agent does not modify Kubernetes resources.
 
 ---
 
-# Future Architecture
-
-M2 intentionally keeps the AI investigation system small and focused.
-
-Future milestones may extend the architecture with:
-
-```text
-                         AI SRE Agent
-                              │
-                              ▼
-                         MCP Client
-                              │
-                              ▼
-                         MCP Server
-                              │
-                    ┌─────────┴─────────┐
-                    │                   │
-               Kubernetes          Cloud APIs
-                    │                   │
-                    ▼                   ▼
-                Kubernetes         GCP Logging
-                   API             Monitoring
-```
-
-Future capabilities may include:
-
-* MCP-based tool serving
-* GKE deployment
-* GCP Cloud Logging integration
-* GCP Monitoring integration
-* Multi-agent investigation
-* Human-approved remediation
-
-These capabilities are intentionally outside the scope of M2.
-
-
----
-
 # M3: MCP Tool Server Architecture
 
 M3 introduces the Model Context Protocol (MCP) as the communication
@@ -704,3 +666,75 @@ It exposes the existing functions through a standardized tool interface.
                     ▼             ▼
               Read-only       Mutations
               inspection      rejected
+```
+
+---
+
+# M4: Open Source Observability Architecture
+
+Until M3, the agent could see only the current state of the cluster. It missed incidents that were already over, and incidents where pods look healthy but requests fail.
+
+M4 adds metrics and log history. Everything runs locally on open source tools.
+
+## Architecture
+
+```text
+                    AI SRE Agent  ◄────►  Ollama
+                     MCP Client          qwen3.5:4b
+                         │
+                         ▼
+                     MCP Server
+                         │
+        ┌────────────────┼────────────────┐
+        ▼                ▼                ▼
+  agent/tools.py  agent/metrics.py  agent/logs.py
+        │                │                │
+        ▼                ▼                ▼
+  Kubernetes API     Prometheus         Loki
+                         ▲                ▲
+                         │                │
+                kube-state-metrics    Fluent Bit
+                kubelet
+                checkout-service
+```
+
+## Evidence Sources
+
+| Source | Question it answers | Tools |
+|---|---|---|
+| Kubernetes | What is the state now? | The seven Kubernetes tools |
+| Prometheus | How did the numbers change over time? | `query_metrics()` |
+| Loki | What did the logs say, even from deleted pods? | `query_logs()` |
+
+## Security Boundary
+
+Kubernetes RBAC limits the agent to the `demo` namespace, but Prometheus and Loki have no per-namespace authorization here. The boundary is therefore enforced when data is collected: both store workload data from the `demo` namespace only.
+
+The agent chooses from a fixed list of metrics and filters logs by literal text. It cannot send PromQL or LogQL.
+
+Log text is not redacted. Secrets or personal data that an application writes to its logs are visible to the agent.
+
+## Bounded Investigation
+
+The agent has ten iterations. The last one has no tools and is reserved for the report, so collected evidence is not lost when the limit is reached.
+
+Tool outputs are kept small, because large prompts make each step of a local model slower.
+
+## M4 Outcome
+
+In live tests, the agent identified the root cause of:
+
+* A crash loop caused by a wrong database hostname
+* The same failure after it was over and the pod had been replaced
+* Requests that all failed while the pod stayed ready
+
+Each scenario was tested only a few times, and the reports still contained some wrong details. They need human review.
+
+---
+
+# Future Architecture
+
+Later milestones may add:
+
+* Multi-agent investigation
+* Human-approved remediation

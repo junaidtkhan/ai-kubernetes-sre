@@ -15,10 +15,10 @@ kind provides:
 * A real Kubernetes environment
 * Fast cluster creation and deletion
 * Reproducible development
-* No GCP infrastructure cost
+* No cloud infrastructure cost
 * Easy local experimentation
 
-GKE will be introduced in a later milestone.
+The project stays on local Kubernetes. See ADR-016.
 
 ---
 
@@ -84,6 +84,8 @@ This reflects normal Kubernetes application architecture.
 ---
 
 ## ADR-004: Keep the Application Simple in M1
+
+**Status:** Superseded by ADR-018.
 
 ### Decision
 
@@ -277,6 +279,8 @@ Multi-agent architecture should be added because it provides engineering value, 
 
 ## ADR-010: Introduce GKE and GCP Observability Later
 
+**Status:** The GKE and GCP plan is superseded by ADR-016. The staged progression still applies.
+
 ### Decision
 
 M1 and M2 use local Kubernetes. GKE, Cloud Logging, and Cloud Monitoring will be introduced in later milestones.
@@ -298,7 +302,7 @@ M3
 MCP Tool Server
       ↓
 M4
-GKE + Logs + Metrics
+Prometheus Metrics + Loki Logs
       ↓
 M5
 Multi-Agent Orchestration
@@ -505,6 +509,70 @@ is provided.
 * MCP introduces an additional process and protocol boundary.
 * The security model continues to rely on Kubernetes RBAC,
   rather than trusting the AI model or its prompts.
+
+---
+
+## ADR-016: Use Only Open Source, Local Observability
+
+### Decision
+
+M4 adds `query_metrics()` against Prometheus, then `query_logs()` against Loki, both on the local kind cluster.
+
+No cloud provider is used. This supersedes the GKE and GCP plan in ADR-010.
+
+### Why
+
+* The project has no budget for cloud infrastructure
+* Prometheus and Loki are open source and run on the local cluster
+* Anyone can reproduce the environment without a cloud account
+
+### Security Considerations
+
+* The agent picks from a fixed list of metrics and cannot send its own PromQL.
+* `query_logs()` accepts a pod name and literal text, and cannot send LogQL.
+* Prometheus and Loki have no per-namespace authorization here. They store workload data from the `demo` namespace only, so the agent cannot use them to bypass its Role.
+* Prometheus needs cluster-level read access to kubelet metrics. This belongs to its own ServiceAccount, not to the agent.
+* Fluent Bit runs as root with the node's `/var/log` mounted read-only, because container logs are readable by root only. It collects `demo` log files only and has no Kubernetes API access.
+
+---
+
+## ADR-017: Run the Model Locally with Ollama
+
+### Decision
+
+The agent uses `qwen3.5:4b` (Apache 2.0) served by Ollama on the developer's machine, instead of a hosted model.
+
+### Why
+
+* No API key, account, or usage cost
+* Cluster logs, events, and configuration stay on the machine
+* At about 3.3 GB, the model fits on a 16 GB Mac beside the local cluster. The 9B variant is about 6.6 GB and would leave too little memory.
+
+### Consequences
+
+* A 4B model reasons less reliably than a large hosted model, so its reports need human review.
+* Investigations are slower than with a hosted model.
+* The context length is set explicitly in `ollama/Modelfile`, because Ollama documents a default of only 4,096 tokens for this hardware. In a test on an M2 Mac, Ollama's MLX runner still used all of an 18,833-token prompt, so the setting is not a hard limit there.
+* Larger prompts make each step slower, so tool outputs are kept small.
+
+---
+
+## ADR-018: Replace the Diagnostic Workload with a Small Web Service
+
+### Decision
+
+The checkout workload is a small Python service in `checkout/`, built locally and loaded into kind. It replaces the PostgreSQL image running `pg_isready`.
+
+### Why
+
+* Request rate, error rate, and latency need an application that serves requests
+* It allows incidents where the pod is healthy but requests fail
+* The agent's prompt no longer needs an exception for an unusual container image
+
+### Consequences
+
+* The image must be built and loaded before the demo is deployed.
+* Prometheus may list pods in the `demo` namespace, so that it can find the service.
 
 ---
 
