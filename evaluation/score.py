@@ -15,10 +15,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-SECTIONS = [
-    "Incident", "Status", "Root Cause", "Evidence", "Impact",
-    "Recommended Remediation", "Action Taken",
-]
+from agent.report import SECTIONS, find_section
 
 WRONG_HOST = re.compile(r"wrong-host", re.I)
 SHORT_TIMEOUT = re.compile(
@@ -41,42 +38,6 @@ NO_INCIDENT = re.compile(
     r"no (active |current |ongoing |recent )*(incident|issue|problem|failure|evidence)|"
     r"healthy|operating normally|functioning normally|not (detect|find|found)", re.I,
 )
-
-
-_NAMES = "|".join(re.escape(section) for section in SECTIONS)
-HEADING = re.compile(
-    rf"^[ \t]*(?:#{{1,6}}[ \t]*(?:\d+\.[ \t]*)?|\*\*[ \t]*(?:\d+\.[ \t]*)?|\d+\.[ \t]*(?:\*\*)?)"
-    rf"({_NAMES})\b(.*)$",
-    re.I | re.M,
-)
-
-
-def find_section(report: str, name: str) -> str:
-    """Return the text of a report section, or an empty string.
-
-    A heading is a Markdown heading, a bold line, or a numbered line that
-    starts with the section name, such as "### 3. Root Cause" or
-    "**Status**: Resolved". Text after the name on the same line belongs to
-    the section, and repeated headings of the same section are merged.
-    """
-    matches = [
-        (match.group(1).lower(), match)
-        for match in HEADING.finditer(report)
-    ]
-    parts = []
-    for index, (found, match) in enumerate(matches):
-        if found != name.lower():
-            continue
-        end = len(report)
-        for later, later_match in matches[index + 1:]:
-            if later != found:
-                end = later_match.start()
-                break
-        if parts and match.start() < parts[-1][1]:
-            continue
-        parts.append((match.start(2), end))
-    text = "\n".join(report[start:end] for start, end in parts)
-    return text if text.strip(" \n*:#-") else ""
 
 
 def check(scenario: str, report: str) -> dict:
@@ -136,6 +97,7 @@ def score_run(run: dict) -> dict:
         "scenario": run["scenario"],
         "crashed": bool(run.get("error")),
         "sections": sum(bool(find_section(report, name)) for name in SECTIONS),
+        "rewritten": bool(run.get("draft_report")),
         "model_requests": len(run.get("requests", [])),
         "tool_calls": len(calls),
         "tool_errors": sum(call["error"] for call in calls),
@@ -182,7 +144,7 @@ def main() -> None:
     lines += ["", "## Runs", ""]
     keys = [
         "file", "right_cause", "says_recovered", "invented_cause", "crashed",
-        "sections", "model_requests", "tool_calls", "tool_errors",
+        "sections", "rewritten", "model_requests", "tool_calls", "tool_errors",
         "repeated_calls", "seconds", "max_prompt_tokens", "swap_mb_max",
         "free_percent_min",
     ]

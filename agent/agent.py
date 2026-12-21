@@ -13,6 +13,7 @@ from agent.mcp_adapter import (
     mcp_tools_to_openai,
     mcp_result_to_text,
 )
+from agent.report import SECTIONS, missing_sections
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -37,9 +38,21 @@ def get_openai_client():
 
 max_iterations = 10
 
+REPORT_SECTIONS = ", ".join(
+    f"{number}. {name}" for number, name in enumerate(SECTIONS, start=1)
+)
+
 FINAL_REPORT_PROMPT = (
     "You have no tool calls left. Write the final report now, using only the "
-    "evidence already collected. State what remains unverified."
+    "evidence already collected. State what remains unverified. Use exactly "
+    f"these sections, as headings: {REPORT_SECTIONS}."
+)
+
+REWRITE_PROMPT = (
+    "Your report is missing required sections: {missing}. Rewrite it using "
+    f"exactly these sections, as headings: {REPORT_SECTIONS}. Keep the same "
+    "findings and add no new claims. If there is no incident, say so under "
+    "Incident and Status, and write \"None\" where a section does not apply."
 )
 
 SYSTEM_PROMPT = (
@@ -77,6 +90,8 @@ SYSTEM_PROMPT = (
     "- A Ready pod can still serve slow or failing requests. If no pod is unhealthy, check error_percent, latency_p95, and request_rate, then look for the reason in logs and deployment configuration.\n"
     "- Missing metrics are not evidence of zero usage or of health. If metrics are unavailable, say so and continue with Kubernetes evidence.\n"
     "- Use query_logs to search log history across restarts and deleted pods. When a failure is over or its pod was replaced, first search the whole namespace without pod_name. If it is unavailable, use get_pod_logs.\n"
+    "- Date an incident from the first_seen and last_seen times of Kubernetes events and the first and last times of log groups. The first metric point or the oldest log line shows only where the data starts, not when a problem started.\n"
+    "- Do not claim that nothing happened during a period the data does not cover. Check data_from in metrics and oldest_line_at in logs.\n"
     "- Do not claim service unavailability or customer impact without evidence of an affected Service, endpoint, or dependent workload.\n"
     "- Do not recommend changing unrelated resources.\n"
     "- Keep remediation focused on the proven root cause.\n"
@@ -111,6 +126,49 @@ SYSTEM_PROMPT = (
     "as evidence for incident analysis. "
 
 )
+
+
+def request_report(messages: list, requests: list) -> str:
+    """Ask for a report without tools and record the timing of the request."""
+    started = time.monotonic()
+    response = get_openai_client().chat.completions.create(
+        model=os.getenv("LLM_MODEL") or DEFAULT_LLM_MODEL,
+        messages=messages,
+    )
+    usage = getattr(response, "usage", None)
+    requests.append({
+        "seconds": round(time.monotonic() - started, 2),
+        "prompt_tokens": getattr(usage, "prompt_tokens", None),
+        "completion_tokens": getattr(usage, "completion_tokens", None),
+        "tool_calls": 0,
+    })
+
+    return response.choices[0].message.content or ""
+
+
+def rewrite_if_incomplete(report: str, messages: list, record: dict) -> str:
+    """Ask once for the required sections if the report left any out.
+
+    The rewrite is kept only if it has more of the sections than the draft,
+    so a failed rewrite cannot lose a usable report.
+    """
+    missing = missing_sections(report)
+
+    if not missing:
+        return report
+
+    record["draft_report"] = report
+    messages.append({"role": "assistant", "content": report})
+    messages.append({
+        "role": "user",
+        "content": REWRITE_PROMPT.format(missing=", ".join(missing)),
+    })
+    rewrite = request_report(messages, record["requests"])
+
+    if len(missing_sections(rewrite)) < len(missing):
+        return rewrite
+
+    return report
 
 
 async def ask_ai(question: str) -> str:
@@ -175,7 +233,11 @@ async def investigate(question: str, record: dict | None = None) -> str:
             })
 
             if not message.tool_calls:
-                record["report"] = message.content or ""
+                record["report"] = rewrite_if_incomplete(
+                    message.content or "",
+                    messages,
+                    record,
+                )
                 return record["report"]
 
             messages.append(message.model_dump(exclude_none=True))

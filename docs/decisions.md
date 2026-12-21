@@ -615,6 +615,41 @@ The checkout workload is a small Python service in `checkout/`, built locally an
 
 ---
 
+## ADR-021: Make Tool Results Explain Their Limits
+
+### Decision
+
+Tool results say what they do not cover. `query_metrics()` returns `data_from` and `covers_requested_range`. `query_logs()` returns `oldest_line_at`. Errors from `get_pod_logs()` and `describe_pod()` say why the request failed and which tool to use instead. The system prompt tells the agent to date an incident from Kubernetes events and log groups.
+
+### Why
+
+* In the baseline, 28 of 30 tool errors were `get_pod_logs()` calls for a previous container that did not exist, or for a deleted pod. The errors did not say why.
+* The agent often took the first metric point or log line as the start of the incident. It also assumed that the data covered the whole time range it asked for.
+
+### Consequences
+
+* A 400 error includes the reason Kubernetes gives, up to 300 characters.
+* Metric results are slightly larger.
+
+---
+
+## ADR-022: Rewrite an Incomplete Report Once
+
+### Decision
+
+After the final report, the agent checks for the seven required sections. If any is missing, it asks the model once to rewrite the report, with no tools. The rewrite is used only if it contains more of the sections than the first version. The final-report prompt also lists the sections.
+
+### Why
+
+* In the baseline, 5 of 10 reports for a healthy cluster left out the required sections. Every incident report used them.
+
+### Consequences
+
+* An incomplete report costs one more model request, about 20 to 60 seconds.
+* `agent/report.py` decides whether a section is present. The evaluation scorer uses the same code.
+
+---
+
 ## Security Principle
 
 The core security principle of this project is:

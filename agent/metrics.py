@@ -172,10 +172,23 @@ def query_metrics(
         for item in series:
             del item["points"]
 
+    # The data may start well after the requested start, for example when a
+    # pod or Prometheus itself started recently. Say so, so that the start
+    # of the data is not mistaken for the start of a problem.
+    requested_from = format_time(end - duration)
+    data_from = min((item["first_at"] for item in series), default=None)
+
     return {
         "metric": metric,
         "unit": METRICS[metric]["unit"],
         "namespace": namespace,
         "minutes": minutes,
+        "requested_from": requested_from,
+        "data_from": data_from,
+        # Times are ISO 8601 in UTC, so they compare correctly as text.
+        "covers_requested_range": (
+            data_from is not None
+            and data_from <= format_time(end - duration + step)
+        ),
         "series": series,
     }

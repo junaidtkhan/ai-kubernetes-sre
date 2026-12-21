@@ -183,6 +183,54 @@ async def test_kubernetes_errors_are_explained(monkeypatch, status, message):
 
 
 
+def logs_error(status, message):
+    def fake_logs(namespace, pod_name, tail_lines=200, previous=False):
+        raise ApiException(status=status, reason="raw reason")
+
+    def with_body(namespace, pod_name, tail_lines=200, previous=False):
+        exc = ApiException(status=status, reason="raw reason")
+        exc.body = json.dumps({"message": message})
+        raise exc
+
+    return with_body if message else fake_logs
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "previous", "expected"),
+    [
+        (
+            400,
+            'previous terminated container "app" in pod "web-1" not found',
+            True,
+            [
+                'Kubernetes says: previous terminated container "app"',
+                "Use previous=false",
+            ],
+        ),
+        (404, None, True, ["Not found", "query_logs without pod_name"]),
+        (404, None, False, ["Not found", "query_logs without pod_name"]),
+        (400, None, False, ["Kubernetes API error (HTTP 400)"]),
+    ],
+)
+@pytest.mark.anyio
+async def test_pod_log_errors_say_what_to_do(
+    monkeypatch, status, body, previous, expected
+):
+    monkeypatch.setattr(k8s_tools, "get_pod_logs", logs_error(status, body))
+
+    async with Client(server) as client:
+        result = await client.call_tool(
+            "get_pod_logs",
+            {"namespace": "demo", "pod_name": "web-1", "previous": previous},
+        )
+
+    assert result.is_error
+    for text in expected:
+        assert text in result.content[0].text
+    if not previous:
+        assert "previous=false" not in result.content[0].text
+
+
 def make_pod(labels, owners):
     return SimpleNamespace(
         metadata=SimpleNamespace(

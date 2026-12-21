@@ -292,6 +292,8 @@ Log retrieval is limited to a defined number of lines to prevent unnecessarily l
 
 The tool also supports retrieving logs from a previous container instance when available.
 
+If no previous container exists, or the pod has been deleted, the error says so and what to use instead, such as `query_logs()` for a deleted pod.
+
 ### `describe_pod()`
 
 Returns diagnostic Pod information including:
@@ -471,6 +473,8 @@ The report must clearly distinguish:
 * Recommendations
 
 The `Action Taken` section explicitly states that no Kubernetes resources were modified during the investigation.
+
+If the report leaves out any of these sections, the agent asks the model once to rewrite it, with no tools available. The rewrite is used only if it contains more of the sections than the first version.
 
 For example:
 

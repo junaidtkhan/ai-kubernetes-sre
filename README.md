@@ -85,7 +85,11 @@ The MCP server delegates to the implementations in `agent/tools.py`, `agent/metr
 
 `query_metrics` supports `cpu_usage`, `memory_usage`, `memory_limit_percent`, `restarts`, `request_rate`, `error_percent`, and `latency_p95`. The agent chooses from this list and cannot send its own PromQL.
 
+`query_metrics` reports when its data actually starts (`data_from`), so the agent does not read the start of the data as the start of an incident.
+
 `query_logs` filters by pod and by literal text, with `|` between alternative terms. Lines that repeat are grouped into one entry with a count, so a noisy pod cannot hide a rare line. The agent cannot send its own LogQL.
+
+When a tool call fails, the error says what to do next. For example, a log request for a deleted pod points the agent to `query_logs`.
 
 The AI discovers tools dynamically through MCP rather than maintaining a separate hardcoded Kubernetes tool implementation.
 
@@ -97,7 +101,7 @@ Security is enforced at multiple layers.
 2. **Input validation:** Invalid namespaces, resource names, and parameters are rejected.
 3. **Output controls:** Large responses are bounded and truncation is reported.
 4. **Secret redaction:** Sensitive deployment environment values and database credentials are sanitized.
-5. **Investigation limit:** The agent is limited to ten iterations. The last one is reserved for its report.
+5. **Investigation limit:** The agent is limited to ten iterations. The last one is reserved for its report. If the report leaves out a required section, the agent asks the model once more to rewrite it, without tools.
 6. **Kubernetes RBAC:** The ServiceAccount cannot perform destructive operations.
 7. **Observability scope:** Prometheus and Loki have no per-namespace authorization here, so they store workload data from the `demo` namespace only.
 

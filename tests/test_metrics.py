@@ -87,6 +87,31 @@ def test_ignores_non_finite_values(prometheus):
     assert result["series"][0]["max"] == 3
 
 
+@pytest.mark.parametrize(
+    ("data_start", "covers"),
+    [(1_800_000_000, True), (1_800_000_000 + 1_500, False)],
+)
+def test_reports_when_the_data_starts(prometheus, monkeypatch, data_start, covers):
+    # 30 minutes requested, ending 1,800 seconds after 1_800_000_000.
+    monkeypatch.setattr(metrics.time, "time", lambda: 1_800_001_800)
+    series = make_series("late", ["1", "2"])
+    series["values"] = [[data_start + i * 60, v] for i, (_, v) in enumerate(series["values"])]
+    prometheus["result"] = [series]
+
+    result = metrics.query_metrics("demo", "restarts", minutes=30)
+
+    assert result["requested_from"] == metrics.format_time(1_800_000_000)
+    assert result["data_from"] == metrics.format_time(data_start)
+    assert result["covers_requested_range"] is covers
+
+
+def test_no_data_does_not_cover_the_range(prometheus):
+    result = metrics.query_metrics("demo", "restarts")
+
+    assert result["data_from"] is None
+    assert result["covers_requested_range"] is False
+
+
 @pytest.mark.parametrize("metric", metrics.METRICS)
 def test_every_metric_is_scoped_to_namespace_and_pod(prometheus, metric):
     metrics.query_metrics("demo", metric, pod_name="checkout-1")

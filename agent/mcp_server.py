@@ -64,9 +64,35 @@ def validate_minutes(minutes: int) -> None:
 
 
 
+MAX_API_MESSAGE_CHARS = 300
+
+# What the agent can do next, for errors a tool can explain.
+DELETED_POD_HINT = (
+    "The pod may have been deleted or replaced. Use get_pods for current pod "
+    "names, or query_logs without pod_name to search logs of deleted pods."
+)
+NO_PREVIOUS_HINT = (
+    "previous=true needs a container that has restarted, and this one has "
+    "no earlier run. Use previous=false for its current logs."
+)
+
+
+def api_message(exc: ApiException) -> str | None:
+    """Return the reason Kubernetes gave for a failed request, if any."""
+    try:
+        message = json.loads(exc.body).get("message")
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+    if not isinstance(message, str):
+        return None
+
+    return message[:MAX_API_MESSAGE_CHARS]
+
+
 @contextmanager
-def kubernetes_errors(target: str):
-    """Tell the agent why a Kubernetes request failed."""
+def kubernetes_errors(target: str, hints: dict[int, str] | None = None):
+    """Tell the agent why a Kubernetes request failed, and what to do next."""
     try:
         yield
     except ApiException as exc:
@@ -76,6 +102,15 @@ def kubernetes_errors(target: str):
             message = f"Access denied: {target}."
         else:
             message = f"Kubernetes API error (HTTP {exc.status}): {target}."
+
+            # A 400 says what was wrong with the request.
+            reason = api_message(exc) if exc.status == 400 else None
+            if reason:
+                message += f" Kubernetes says: {reason}"
+
+        hint = (hints or {}).get(exc.status)
+        if hint:
+            message += f" {hint}"
 
         raise ToolError(message) from exc
 
@@ -148,7 +183,9 @@ def get_pod_logs(
     """Retrieve logs from a Kubernetes pod.
 
     Long output keeps only the newest lines. To find specific text in a long
-    log, use query_logs with contains.
+    log, use query_logs with contains. previous=true returns the run before
+    the last restart, so use it only when the pod has restarts. Logs of a
+    deleted pod are only available through query_logs.
     """
 
     validate_namespace(namespace)
@@ -166,7 +203,14 @@ def get_pod_logs(
 
     from agent.tools import get_pod_logs as k8s_get_pod_logs
 
-    with kubernetes_errors(f"logs of pod '{pod_name}' in namespace '{namespace}'"):
+    hints = {404: DELETED_POD_HINT}
+    if previous:
+        hints[400] = NO_PREVIOUS_HINT
+
+    with kubernetes_errors(
+        f"logs of pod '{pod_name}' in namespace '{namespace}'",
+        hints,
+    ):
         logs = k8s_get_pod_logs(
             namespace,
             pod_name,
@@ -190,7 +234,10 @@ def describe_pod(namespace: str, pod_name: str) -> dict:
 
     from agent.tools import describe_pod as k8s_describe_pod
 
-    with kubernetes_errors(f"pod '{pod_name}' in namespace '{namespace}'"):
+    with kubernetes_errors(
+        f"pod '{pod_name}' in namespace '{namespace}'",
+        {404: DELETED_POD_HINT},
+    ):
         result = k8s_describe_pod(namespace, pod_name)
 
     if isinstance(result, dict) and isinstance(result.get("events"), list):
@@ -297,7 +344,11 @@ def query_metrics(
     no data was recorded; it does not mean the value was zero.
 
     first_at and last_at show when data exists, so a pod whose last_at is in
-    the past has probably been replaced. Set pod_name to also get the
+    the past has probably been replaced. first_at is when the data begins,
+    such as when the pod or monitoring started, not when a problem began: if
+    a series' first value is already high, the problem began earlier.
+    data_from is the earliest data in the result; if covers_requested_range
+    is false, nothing is known before data_from. Set pod_name to also get the
     individual [time, value] points.
     """
 

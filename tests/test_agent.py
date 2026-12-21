@@ -4,6 +4,14 @@ from types import SimpleNamespace
 import pytest
 
 from agent import agent
+from agent.report import SECTIONS
+
+
+def full_report(summary: str) -> str:
+    return "\n".join(f"## {name}\n{summary}" for name in SECTIONS)
+
+
+REPORT = full_report("Checkout pod investigation complete.")
 
 
 class FakeMCP:
@@ -71,7 +79,7 @@ class FakeOpenAI:
                 choices=[
                     SimpleNamespace(
                         message=SimpleNamespace(
-                            content="Checkout pod investigation complete.",
+                            content=REPORT,
                             tool_calls=None,
                         )
                     )
@@ -82,7 +90,8 @@ class FakeOpenAI:
         self.requests = []
 
     def chat_completions_create(self, **kwargs):
-        self.requests.append(kwargs)
+        # Copy the messages, because the agent keeps adding to the same list.
+        self.requests.append({**kwargs, "messages": list(kwargs["messages"])})
         return self.responses.pop(0)
 
 
@@ -138,7 +147,7 @@ async def test_agent_discovers_and_executes_mcp_tool(monkeypatch):
 
     result = await agent.ask_ai("Investigate checkout-service.")
 
-    assert result == "Checkout pod investigation complete."
+    assert result == REPORT
 
     assert fake_mcp.called_tools == [
         ("get_pods", {"namespace": "demo"})
@@ -199,7 +208,7 @@ async def test_agent_rejects_tool_not_discovered_from_mcp(monkeypatch):
             choices=[
                 SimpleNamespace(
                     message=SimpleNamespace(
-                        content="The requested tool was not authorized.",
+                        content=full_report("The requested tool was not authorized."),
                         tool_calls=None,
                     )
                 )
@@ -220,7 +229,7 @@ async def test_agent_rejects_tool_not_discovered_from_mcp(monkeypatch):
 
     result = await agent.ask_ai("Delete the checkout pod.")
 
-    assert result == "The requested tool was not authorized."
+    assert result == full_report("The requested tool was not authorized.")
 
     # No MCP tool was executed.
     assert fake_mcp.called_tools == []
@@ -312,9 +321,64 @@ async def test_agent_reports_on_last_iteration(monkeypatch):
 
     result = await agent.ask_ai("Investigate at length.")
 
-    assert result == "Checkout pod investigation complete."
+    assert result == REPORT
 
     *earlier, last = fake_openai.requests
     assert all("tools" in request for request in earlier)
     assert "tools" not in last
     assert last["messages"][-1]["content"] == agent.FINAL_REPORT_PROMPT
+
+
+def text_response(content):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content, tool_calls=None))]
+    )
+
+
+@pytest.mark.anyio
+async def test_agent_asks_once_for_missing_sections(monkeypatch):
+    fake_mcp = FakeMCP()
+    fake_openai = FakeOpenAI()
+    fake_openai.chat = FakeChat(fake_openai)
+    fake_openai.responses = [text_response("All pods are healthy."), text_response(REPORT)]
+
+    monkeypatch.setattr(agent, "Client", lambda params: fake_mcp)
+    monkeypatch.setattr(agent, "get_openai_client", lambda: fake_openai)
+
+    record = {}
+    result = await agent.investigate("Is checkout healthy?", record)
+
+    assert result == REPORT
+    assert record["draft_report"] == "All pods are healthy."
+    assert len(fake_openai.requests) == 2
+    assert len(record["requests"]) == 2
+
+    rewrite_request = fake_openai.requests[1]
+    assert "tools" not in rewrite_request
+    assert rewrite_request["messages"][-2] == {
+        "role": "assistant",
+        "content": "All pods are healthy.",
+    }
+    assert "missing required sections: Incident, Status" in (
+        rewrite_request["messages"][-1]["content"]
+    )
+
+
+@pytest.mark.anyio
+async def test_agent_keeps_the_draft_if_the_rewrite_is_worse(monkeypatch):
+    fake_mcp = FakeMCP()
+    fake_openai = FakeOpenAI()
+    fake_openai.chat = FakeChat(fake_openai)
+    draft = "## Incident\nNone.\n## Status\nHealthy."
+    fake_openai.responses = [text_response(draft), text_response("Sorry.")]
+
+    monkeypatch.setattr(agent, "Client", lambda params: fake_mcp)
+    monkeypatch.setattr(agent, "get_openai_client", lambda: fake_openai)
+
+    assert await agent.ask_ai("Is checkout healthy?") == draft
+    assert len(fake_openai.requests) == 2
+
+
+def test_final_report_prompt_lists_the_sections():
+    for name in SECTIONS:
+        assert name in agent.FINAL_REPORT_PROMPT

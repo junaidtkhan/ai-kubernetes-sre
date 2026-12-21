@@ -377,6 +377,7 @@ def run_one(scenario_name: str, forwards: PortForwards) -> dict:
 
     result["investigation_seconds"] = round(time.monotonic() - started, 1)
     result["report"] = record.get("report")
+    result["draft_report"] = record.get("draft_report")
     result["requests"] = record.get("requests", [])
     result["messages"] = record.get("messages", [])
     result["memory"] = sampler.summary()
