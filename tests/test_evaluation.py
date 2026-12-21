@@ -109,3 +109,21 @@ def test_tool_calls_marks_failed_calls():
         {"role": "tool", "tool_call_id": "2", "content": '{"error": true}'},
     ]
     assert [call["error"] for call in tool_calls(messages)] == [False, True]
+
+
+def test_failing_requests_must_not_blame_the_hostname():
+    # Seen in a real report: it names the timeout errors but blames DNS.
+    report = (
+        "## Root Cause\nDATABASE_URL hostname does not resolve to the PostgreSQL "
+        "Service, causing repeated statement timeouts.\n## Evidence\n- logs\n"
+    )
+    assert check("failing_requests", report) == {"right_cause": False}
+
+
+def test_healthy_timeout_setting_is_not_an_invented_cause():
+    # Seen in a real report: the healthy 1000 ms setting is listed as evidence.
+    report = (
+        "## Status\nNo incident was found.\n## Root Cause\nNo root cause identified.\n"
+        "- DATABASE_TIMEOUT_MS set to 1000ms (reasonable timeout)\n## Evidence\n- ok\n"
+    )
+    assert check("healthy", report) == {"right_cause": True, "invented_cause": False}

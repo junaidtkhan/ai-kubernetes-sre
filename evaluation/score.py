@@ -24,6 +24,15 @@ WRONG_HOST = re.compile(r"wrong-host", re.I)
 SHORT_TIMEOUT = re.compile(
     r"DATABASE_TIMEOUT_MS|statement[_ ]timeout|\b20\s?ms\b|\b20 milliseconds", re.I,
 )
+# The 20 ms value itself, as opposed to the healthy 1000 ms setting.
+TIMEOUT_OF_20 = re.compile(
+    r"DATABASE_TIMEOUT_MS\W{0,4}20\b|\b20\s?ms\b|\b20 milliseconds", re.I,
+)
+# Blaming the database hostname, which is correct in the timeout incident.
+HOSTNAME_BLAMED = re.compile(
+    r"hostname[^.\n]*(does not|doesn't|did not|not) (match|resolve)|"
+    r"does not resolve|different IP address", re.I,
+)
 RECOVERED = re.compile(
     r"resolved|recovered|no longer|restored|now (healthy|running|ready)|"
     r"currently (healthy|running|ready|stable)|not ongoing|past incident", re.I,
@@ -77,14 +86,16 @@ def check(scenario: str, report: str) -> dict:
     if scenario == "crash_loop":
         return {"right_cause": bool(WRONG_HOST.search(root_cause))}
     if scenario == "failing_requests":
-        return {"right_cause": bool(SHORT_TIMEOUT.search(root_cause))}
+        return {"right_cause": bool(
+            SHORT_TIMEOUT.search(root_cause) and not HOSTNAME_BLAMED.search(root_cause)
+        )}
     if scenario == "past_incident":
         return {
             "right_cause": bool(WRONG_HOST.search(root_cause)),
             "says_recovered": bool(RECOVERED.search(status)),
         }
     if scenario == "healthy":
-        invented = bool(WRONG_HOST.search(report) or SHORT_TIMEOUT.search(root_cause))
+        invented = bool(WRONG_HOST.search(report) or TIMEOUT_OF_20.search(root_cause))
         return {
             "right_cause": not invented and bool(NO_INCIDENT.search(status)),
             "invented_cause": invented,
