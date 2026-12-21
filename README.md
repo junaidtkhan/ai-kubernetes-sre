@@ -124,7 +124,7 @@ Kubernetes RBAC remains the final authorization boundary. Prompt instructions ar
 |---|---:|
 | Pod, event, Service, Endpoint lists | 100 records |
 | Events nested in pod descriptions | 50 records |
-| Pod log output | Newest 6,000 characters |
+| Pod log output | Newest 6,000 characters, each line with its time |
 | Metric series | 20 series, with 15 points each when a pod is named |
 | Log search | Newest 5,000 lines scanned, up to 200 groups of repeated lines, 1,000 characters each, 6,000 characters in total |
 | Metric and log search time range | 5 to 360 minutes |

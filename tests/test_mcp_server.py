@@ -203,7 +203,8 @@ def logs_error(status, message):
             'previous terminated container "app" in pod "web-1" not found',
             True,
             [
-                'Kubernetes says: previous terminated container "app"',
+                'Kubernetes says: previous terminated container "app" '
+                'in pod "web-1" not found. previous=true needs',
                 "Use previous=false",
             ],
         ),

@@ -290,6 +290,8 @@ Retrieves bounded container logs.
 
 Log retrieval is limited to a defined number of lines to prevent unnecessarily large responses.
 
+Each line starts with its UTC time, to the second, so the agent can tell lines from an earlier incident from current ones.
+
 The tool also supports retrieving logs from a previous container instance when available.
 
 If no previous container exists, or the pod has been deleted, the error says so and what to use instead, such as `query_logs()` for a deleted pod.

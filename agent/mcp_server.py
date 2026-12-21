@@ -106,7 +106,7 @@ def kubernetes_errors(target: str, hints: dict[int, str] | None = None):
             # A 400 says what was wrong with the request.
             reason = api_message(exc) if exc.status == 400 else None
             if reason:
-                message += f" Kubernetes says: {reason}"
+                message += f" Kubernetes says: {reason.rstrip('.')}."
 
         hint = (hints or {}).get(exc.status)
         if hint:
@@ -180,7 +180,7 @@ def get_pod_logs(
     tail_lines: StrictInt = 200,
     previous: StrictBool = False,
 ) -> str:
-    """Retrieve logs from a Kubernetes pod.
+    """Retrieve logs from a Kubernetes pod. Each line starts with its UTC time.
 
     Long output keeps only the newest lines. To find specific text in a long
     log, use query_logs with contains. previous=true returns the run before
