@@ -85,7 +85,7 @@ The MCP server delegates to the implementations in `agent/tools.py`, `agent/metr
 
 `query_metrics` supports `cpu_usage`, `memory_usage`, `memory_limit_percent`, `restarts`, `request_rate`, `error_percent`, and `latency_p95`. The agent chooses from this list and cannot send its own PromQL.
 
-`query_logs` filters by pod and by literal text. The agent cannot send its own LogQL.
+`query_logs` filters by pod and by literal text, with `|` between alternative terms. Lines that repeat are grouped into one entry with a count, so a noisy pod cannot hide a rare line. The agent cannot send its own LogQL.
 
 The AI discovers tools dynamically through MCP rather than maintaining a separate hardcoded Kubernetes tool implementation.
 
@@ -122,7 +122,7 @@ Kubernetes RBAC remains the final authorization boundary. Prompt instructions ar
 | Events nested in pod descriptions | 50 records |
 | Pod log output | Newest 6,000 characters |
 | Metric series | 20 series, with 15 points each when a pod is named |
-| Log search | Newest 200 lines, 1,000 characters each, 6,000 characters in total |
+| Log search | Newest 5,000 lines scanned, up to 200 groups of repeated lines, 1,000 characters each, 6,000 characters in total |
 | Metric and log search time range | 5 to 360 minutes |
 | Agent investigation iterations | 10 |
 

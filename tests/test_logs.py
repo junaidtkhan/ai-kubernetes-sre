@@ -5,7 +5,7 @@ import requests
 from mcp import Client
 
 from agent import logs
-from agent.mcp_server import MAX_LOG_CHARS, server
+from agent.mcp_server import MAX_GROUP_LINE_CHARS, MAX_LOG_CHARS, server
 
 
 def make_stream(pod, entries):
@@ -48,7 +48,7 @@ async def call_query_logs(**arguments):
         )
 
 
-def test_merges_pods_in_time_order(loki):
+def test_groups_are_ordered_by_first_appearance(loki):
     loki["result"] = [
         make_stream("new", [(3, "third"), (1, "first")]),
         make_stream("old", [(2, "second")]),
@@ -56,30 +56,71 @@ def test_merges_pods_in_time_order(loki):
 
     result = logs.query_logs("demo")
 
-    assert [(e["pod"], e["line"]) for e in result["lines"]] == [
-        ("new", "first"),
-        ("old", "second"),
-        ("new", "third"),
+    assert [(g["pod"], g["line"], g["count"]) for g in result["groups"]] == [
+        ("new", "first", 1),
+        ("old", "second", 1),
+        ("new", "third", 1),
     ]
+    assert result["scanned_lines"] == 3
+    assert result["oldest_line_at"] == result["groups"][0]["first"]
     assert result["truncated"] is False
+    assert result["scan_limit_reached"] is False
 
 
-def test_keeps_newest_lines_when_over_limit(loki):
-    loki["result"] = [make_stream("app", [(i, f"line {i}") for i in range(4)])]
+def test_repeated_lines_do_not_hide_a_rare_line(loki):
+    # Seen in the evaluation: traffic errors pushed the crash line out.
+    noise = [(i, f"Checkout request failed: refused {i}") for i in range(10, 400)]
+    loki["result"] = [
+        make_stream("traffic", noise),
+        make_stream("crashed", [(1, "Database connection failed: wrong-host")]),
+    ]
+
+    groups = logs.query_logs("demo", limit=5)["groups"]
+
+    assert [(g["pod"], g["count"]) for g in groups] == [("crashed", 1), ("traffic", 390)]
+    assert groups[1]["line"] == "Checkout request failed: refused 399"
+    assert groups[1]["first"] < groups[1]["last"]
+
+
+def test_lines_differing_only_in_numbers_are_grouped_per_container(loki):
+    loki["result"] = [
+        make_stream("a", [(1, "attempt 1/3 failed"), (2, "attempt 2/3 failed")]),
+        make_stream("b", [(3, "attempt 1/3 failed")]),
+    ]
+
+    groups = logs.query_logs("demo")["groups"]
+
+    assert [(g["pod"], g["count"]) for g in groups] == [("a", 2), ("b", 1)]
+
+
+def test_keeps_most_recently_seen_groups_when_over_limit(loki):
+    loki["result"] = [make_stream("app", [(i, f"line {'x' * i}") for i in range(4)])]
 
     result = logs.query_logs("demo", limit=3)
 
-    assert loki["calls"][0]["params"]["limit"] == 4
-    assert [e["line"] for e in result["lines"]] == ["line 1", "line 2", "line 3"]
+    assert loki["calls"][0]["params"]["limit"] == logs.SCAN_LINES
+    assert [g["line"] for g in result["groups"]] == ["line x", "line xx", "line xxx"]
     assert result["truncated"] is True
+
+
+def test_reports_when_the_scan_limit_is_reached(loki, monkeypatch):
+    monkeypatch.setattr(logs, "SCAN_LINES", 2)
+    loki["result"] = [make_stream("app", [(1, "a"), (2, "b")])]
+
+    assert logs.query_logs("demo")["scan_limit_reached"] is True
 
 
 def test_shortens_long_lines(loki):
     loki["result"] = [make_stream("app", [(0, "x" * 5000)])]
 
-    line = logs.query_logs("demo")["lines"][0]["line"]
+    line = logs.query_logs("demo")["groups"][0]["line"]
 
     assert line == "x" * logs.MAX_LINE_CHARS + "...[TRUNCATED]"
+
+
+def test_split_terms_ignores_empty_alternatives():
+    assert logs.split_terms(" failed | | Error") == ["failed", "Error"]
+    assert logs.split_terms(" | ") == []
 
 
 @pytest.mark.parametrize(
@@ -87,9 +128,10 @@ def test_shortens_long_lines(loki):
     [
         ((None, None), '{namespace="demo"}'),
         (("web-1", None), '{namespace="demo", pod="web-1"}'),
-        ((None, "failed"), '{namespace="demo"} |~ "(?i)failed"'),
-        ((None, "a.b (c)"), r'{namespace="demo"} |~ "(?i)a\\.b \\(c\\)"'),
-        ((None, '" | x="'), r'{namespace="demo"} |~ "(?i)\" \\| x=\""'),
+        ((None, "failed"), '{namespace="demo"} |~ "(?i)(failed)"'),
+        ((None, "failed|refused"), '{namespace="demo"} |~ "(?i)(failed|refused)"'),
+        ((None, "a.b (c)"), r'{namespace="demo"} |~ "(?i)(a\\.b \\(c\\))"'),
+        ((None, '"} x="'), r'{namespace="demo"} |~ "(?i)(\"\\} x=\")"'),
     ],
 )
 def test_build_query_treats_input_as_literal_text(arguments, expected):
@@ -99,15 +141,18 @@ def test_build_query_treats_input_as_literal_text(arguments, expected):
 @pytest.mark.anyio
 async def test_total_output_is_bounded(loki):
     loki["result"] = [
-        make_stream("app", [(i, f"{i:03}" + "x" * 900) for i in range(100)])
+        make_stream("app", [(i, f"line {'y' * i} " + "x" * 900) for i in range(60)])
     ]
 
     result = await call_query_logs()
     response = json.loads(result.content[0].text)
 
-    assert sum(len(json.dumps(e)) for e in response["lines"]) <= MAX_LOG_CHARS
-    assert response["lines"][-1]["line"].startswith("099")
-    assert response["returned"] == len(response["lines"])
+    groups = response["groups"]
+    assert sum(len(json.dumps(g)) for g in groups) <= MAX_LOG_CHARS
+    assert all(len(g["line"]) <= MAX_GROUP_LINE_CHARS + 20 for g in groups)
+    # The groups seen most recently are kept.
+    assert groups[-1]["line"].startswith("line " + "y" * 59)
+    assert response["returned"] == len(groups)
     assert response["truncated"] is True
 
 
@@ -120,6 +165,7 @@ async def test_total_output_is_bounded(loki):
         {"contains": ""},
         {"contains": "x" * 201},
         {"contains": "a\nb"},
+        {"contains": " | "},
         {"minutes": 4},
         {"minutes": 361},
         {"minutes": True},

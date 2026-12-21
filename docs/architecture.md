@@ -710,7 +710,7 @@ M4 adds metrics and log history. Everything runs locally on open source tools.
 
 Kubernetes RBAC limits the agent to the `demo` namespace, but Prometheus and Loki have no per-namespace authorization here. The boundary is therefore enforced when data is collected: both store workload data from the `demo` namespace only.
 
-The agent chooses from a fixed list of metrics and filters logs by literal text. It cannot send PromQL or LogQL.
+The agent chooses from a fixed list of metrics and filters logs by literal text, with `|` between alternative terms. It cannot send PromQL or LogQL.
 
 Log text is not redacted. Secrets or personal data that an application writes to its logs are visible to the agent.
 

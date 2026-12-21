@@ -20,6 +20,8 @@ MAX_METRIC_SERIES = 20
 MAX_QUERY_MINUTES = 360
 MAX_LOG_LINES = 200
 MAX_LOG_FILTER_CHARS = 200
+# Lines are shortened to this when the grouped output is too large.
+MAX_GROUP_LINE_CHARS = 300
 
 
 def limit_list_output(items: list, limit: int = MAX_LIST_ITEMS) -> dict:
@@ -341,10 +343,17 @@ def query_logs(
 
     Unlike get_pod_logs, this covers every earlier restart and pods that have
     been deleted. To investigate a past failure or a replaced pod, leave
-    pod_name out so that every pod is searched. Optionally filter by literal
-    text with contains (case-insensitive), such as "failed" or "error". minutes is how far back to look (5 to 360) and limit
-    is the number of lines (1 to 200). The newest lines are kept and returned
-    oldest first. No lines means nothing matched, not that a pod is healthy.
+    pod_name out so that every pod is searched.
+
+    contains filters by literal text, ignoring case. Separate alternatives
+    with |, such as "failed|error|refused|timeout". It is not a regex.
+    minutes is how far back to look (5 to 360).
+
+    Lines that repeat, differing only in numbers, are grouped into one entry
+    with a count and the first and last time seen, so rare lines are not
+    hidden. limit is the number of groups (1 to 200). Groups are ordered by
+    when they first appeared. oldest_line_at shows how far back the logs
+    actually go. No groups means nothing matched, not that a pod is healthy.
     """
 
     validate_namespace(namespace)
@@ -352,9 +361,12 @@ def query_logs(
     if pod_name is not None:
         validate_resource_name(pod_name, "pod name")
 
+    from agent import logs
+
     if contains is not None and (
         not 1 <= len(contains) <= MAX_LOG_FILTER_CHARS
         or not contains.isprintable()
+        or not logs.split_terms(contains)
     ):
         raise ToolError(
             "Invalid contains: must be 1 to "
@@ -368,7 +380,6 @@ def query_logs(
             f"Invalid limit: must be an integer between 1 and {MAX_LOG_LINES}."
         )
 
-    from agent import logs
     from agent.query_api import QueryError
 
     try:
@@ -382,15 +393,22 @@ def query_logs(
     except QueryError as exc:
         raise ToolError(str(exc)) from exc
 
-    # Drop the oldest entries first if the output is still too large.
-    lines = result["lines"]
-    total_chars = sum(len(json.dumps(entry)) for entry in lines)
+    groups = result["groups"]
 
-    while total_chars > MAX_LOG_CHARS:
-        total_chars -= len(json.dumps(lines.pop(0)))
+    def output_size() -> int:
+        return sum(len(json.dumps(group)) for group in groups)
+
+    # If the output is too large, shorten the lines first, then drop the
+    # groups that were last seen longest ago.
+    if output_size() > MAX_LOG_CHARS:
+        for group in groups:
+            group["line"] = logs.shorten(group["line"], MAX_GROUP_LINE_CHARS)
+
+    while groups and output_size() > MAX_LOG_CHARS:
+        groups.remove(min(groups, key=lambda group: group["last"]))
         result["truncated"] = True
 
-    result["returned"] = len(lines)
+    result["returned"] = len(groups)
 
     return result
 
