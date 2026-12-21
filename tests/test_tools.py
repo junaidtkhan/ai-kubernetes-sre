@@ -26,6 +26,35 @@ def test_get_pod_logs():
     assert isinstance(result, str)
 
 
+def test_get_pod_logs_shortens_timestamps(monkeypatch):
+    from types import SimpleNamespace
+    from agent import tools
+
+    calls = []
+
+    def read_log(**kwargs):
+        calls.append(kwargs)
+        return (
+            "2026-12-21T10:32:12.123456789Z Database connection failed\n"
+            "2026-12-21T10:32:13Z Retrying\n"
+            "continuation line 2026-12-21T10:32:14.5Z kept\n"
+        )
+
+    monkeypatch.setattr(
+        tools.k8s, "core", SimpleNamespace(read_namespaced_pod_log=read_log)
+    )
+
+    result = get_pod_logs(NAMESPACE, "web-1", tail_lines=5, previous=True)
+
+    assert calls[0]["timestamps"] is True
+    assert calls[0]["previous"] is True
+    assert result == (
+        "2026-12-21T10:32:12Z Database connection failed\n"
+        "2026-12-21T10:32:13Z Retrying\n"
+        "continuation line 2026-12-21T10:32:14.5Z kept\n"
+    )
+
+
 def test_describe_pod():
     pods = get_pods(NAMESPACE)
     pod_name = pods[0]["name"]

@@ -20,6 +20,8 @@ MAX_METRIC_SERIES = 20
 MAX_QUERY_MINUTES = 360
 MAX_LOG_LINES = 200
 MAX_LOG_FILTER_CHARS = 200
+# Lines are shortened to this when the grouped output is too large.
+MAX_GROUP_LINE_CHARS = 300
 
 
 def limit_list_output(items: list, limit: int = MAX_LIST_ITEMS) -> dict:
@@ -62,9 +64,35 @@ def validate_minutes(minutes: int) -> None:
 
 
 
+MAX_API_MESSAGE_CHARS = 300
+
+# What the agent can do next, for errors a tool can explain.
+DELETED_POD_HINT = (
+    "The pod may have been deleted or replaced. Use get_pods for current pod "
+    "names, or query_logs without pod_name to search logs of deleted pods."
+)
+NO_PREVIOUS_HINT = (
+    "previous=true needs a container that has restarted, and this one has "
+    "no earlier run. Use previous=false for its current logs."
+)
+
+
+def api_message(exc: ApiException) -> str | None:
+    """Return the reason Kubernetes gave for a failed request, if any."""
+    try:
+        message = json.loads(exc.body).get("message")
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+    if not isinstance(message, str):
+        return None
+
+    return message[:MAX_API_MESSAGE_CHARS]
+
+
 @contextmanager
-def kubernetes_errors(target: str):
-    """Tell the agent why a Kubernetes request failed."""
+def kubernetes_errors(target: str, hints: dict[int, str] | None = None):
+    """Tell the agent why a Kubernetes request failed, and what to do next."""
     try:
         yield
     except ApiException as exc:
@@ -74,6 +102,15 @@ def kubernetes_errors(target: str):
             message = f"Access denied: {target}."
         else:
             message = f"Kubernetes API error (HTTP {exc.status}): {target}."
+
+            # A 400 says what was wrong with the request.
+            reason = api_message(exc) if exc.status == 400 else None
+            if reason:
+                message += f" Kubernetes says: {reason.rstrip('.')}."
+
+        hint = (hints or {}).get(exc.status)
+        if hint:
+            message += f" {hint}"
 
         raise ToolError(message) from exc
 
@@ -143,10 +180,12 @@ def get_pod_logs(
     tail_lines: StrictInt = 200,
     previous: StrictBool = False,
 ) -> str:
-    """Retrieve logs from a Kubernetes pod.
+    """Retrieve logs from a Kubernetes pod. Each line starts with its UTC time.
 
     Long output keeps only the newest lines. To find specific text in a long
-    log, use query_logs with contains.
+    log, use query_logs with contains. previous=true returns the run before
+    the last restart, so use it only when the pod has restarts. Logs of a
+    deleted pod are only available through query_logs.
     """
 
     validate_namespace(namespace)
@@ -164,7 +203,14 @@ def get_pod_logs(
 
     from agent.tools import get_pod_logs as k8s_get_pod_logs
 
-    with kubernetes_errors(f"logs of pod '{pod_name}' in namespace '{namespace}'"):
+    hints = {404: DELETED_POD_HINT}
+    if previous:
+        hints[400] = NO_PREVIOUS_HINT
+
+    with kubernetes_errors(
+        f"logs of pod '{pod_name}' in namespace '{namespace}'",
+        hints,
+    ):
         logs = k8s_get_pod_logs(
             namespace,
             pod_name,
@@ -188,7 +234,10 @@ def describe_pod(namespace: str, pod_name: str) -> dict:
 
     from agent.tools import describe_pod as k8s_describe_pod
 
-    with kubernetes_errors(f"pod '{pod_name}' in namespace '{namespace}'"):
+    with kubernetes_errors(
+        f"pod '{pod_name}' in namespace '{namespace}'",
+        {404: DELETED_POD_HINT},
+    ):
         result = k8s_describe_pod(namespace, pod_name)
 
     if isinstance(result, dict) and isinstance(result.get("events"), list):
@@ -295,7 +344,11 @@ def query_metrics(
     no data was recorded; it does not mean the value was zero.
 
     first_at and last_at show when data exists, so a pod whose last_at is in
-    the past has probably been replaced. Set pod_name to also get the
+    the past has probably been replaced. first_at is when the data begins,
+    such as when the pod or monitoring started, not when a problem began: if
+    a series' first value is already high, the problem began earlier.
+    data_from is the earliest data in the result; if covers_requested_range
+    is false, nothing is known before data_from. Set pod_name to also get the
     individual [time, value] points.
     """
 
@@ -341,10 +394,17 @@ def query_logs(
 
     Unlike get_pod_logs, this covers every earlier restart and pods that have
     been deleted. To investigate a past failure or a replaced pod, leave
-    pod_name out so that every pod is searched. Optionally filter by literal
-    text with contains (case-insensitive), such as "failed" or "error". minutes is how far back to look (5 to 360) and limit
-    is the number of lines (1 to 200). The newest lines are kept and returned
-    oldest first. No lines means nothing matched, not that a pod is healthy.
+    pod_name out so that every pod is searched.
+
+    contains filters by literal text, ignoring case. Separate alternatives
+    with |, such as "failed|error|refused|timeout". It is not a regex.
+    minutes is how far back to look (5 to 360).
+
+    Lines that repeat, differing only in numbers, are grouped into one entry
+    with a count and the first and last time seen, so rare lines are not
+    hidden. limit is the number of groups (1 to 200). Groups are ordered by
+    when they first appeared. oldest_line_at shows how far back the logs
+    actually go. No groups means nothing matched, not that a pod is healthy.
     """
 
     validate_namespace(namespace)
@@ -352,9 +412,12 @@ def query_logs(
     if pod_name is not None:
         validate_resource_name(pod_name, "pod name")
 
+    from agent import logs
+
     if contains is not None and (
         not 1 <= len(contains) <= MAX_LOG_FILTER_CHARS
         or not contains.isprintable()
+        or not logs.split_terms(contains)
     ):
         raise ToolError(
             "Invalid contains: must be 1 to "
@@ -368,7 +431,6 @@ def query_logs(
             f"Invalid limit: must be an integer between 1 and {MAX_LOG_LINES}."
         )
 
-    from agent import logs
     from agent.query_api import QueryError
 
     try:
@@ -382,15 +444,22 @@ def query_logs(
     except QueryError as exc:
         raise ToolError(str(exc)) from exc
 
-    # Drop the oldest entries first if the output is still too large.
-    lines = result["lines"]
-    total_chars = sum(len(json.dumps(entry)) for entry in lines)
+    groups = result["groups"]
 
-    while total_chars > MAX_LOG_CHARS:
-        total_chars -= len(json.dumps(lines.pop(0)))
+    def output_size() -> int:
+        return sum(len(json.dumps(group)) for group in groups)
+
+    # If the output is too large, shorten the lines first, then drop the
+    # groups that were last seen longest ago.
+    if output_size() > MAX_LOG_CHARS:
+        for group in groups:
+            group["line"] = logs.shorten(group["line"], MAX_GROUP_LINE_CHARS)
+
+    while groups and output_size() > MAX_LOG_CHARS:
+        groups.remove(min(groups, key=lambda group: group["last"]))
         result["truncated"] = True
 
-    result["returned"] = len(lines)
+    result["returned"] = len(groups)
 
     return result
 

@@ -529,7 +529,7 @@ No cloud provider is used. This supersedes the GKE and GCP plan in ADR-010.
 ### Security Considerations
 
 * The agent picks from a fixed list of metrics and cannot send its own PromQL.
-* `query_logs()` accepts a pod name and literal text, and cannot send LogQL.
+* `query_logs()` accepts a pod name and literal text, and cannot send LogQL. `|` separates alternative terms; each term is still matched literally.
 * Prometheus and Loki have no per-namespace authorization here. They store workload data from the `demo` namespace only, so the agent cannot use them to bypass its Role.
 * Prometheus needs cluster-level read access to kubelet metrics. This belongs to its own ServiceAccount, not to the agent.
 * Fluent Bit runs as root with the node's `/var/log` mounted read-only, because container logs are readable by root only. It collects `demo` log files only and has no Kubernetes API access.
@@ -573,6 +573,80 @@ The checkout workload is a small Python service in `checkout/`, built locally an
 
 * The image must be built and loaded before the demo is deployed.
 * Prometheus may list pods in the `demo` namespace, so that it can find the service.
+
+---
+
+## ADR-019: Measure Accuracy with a Repeatable Evaluation
+
+### Decision
+
+`evaluation/` runs each incident scenario repeatedly from a clean cluster and saves the full transcript of every investigation. Changes to the agent are compared against a saved baseline.
+
+### Why
+
+* Single runs judged by eye cannot show whether a change helps
+* The first baseline (40 runs with qwen3.5:4b) found the right cause in 32 of 40 runs, but only 4 of 10 for an incident whose pod had been replaced
+* About one in five supporting claims in the reports was unsupported or contradicted by the agent's own tool results
+
+### Consequences
+
+* The cluster is reset before each run: demo pods are replaced, events deleted, and Prometheus and Loki emptied.
+* A full run takes about 7.5 hours on the development Mac.
+* `evaluation/score.py` checks the root cause with text rules. Supporting claims still need a human or model review.
+
+---
+
+## ADR-020: Group Repeated Log Lines in Log Search
+
+### Decision
+
+`query_logs()` scans the newest 5,000 matching lines and groups lines from the same container that differ only in numbers or IDs. Each group shows a count, the first and last time seen, and the newest example. `|` separates alternative search terms.
+
+### Why
+
+* In the baseline, a traffic generator's repeated errors filled the log output and pushed out the crashed pod's lines.
+* Every past-incident run that saw a crashed pod's log line found the cause; none of the runs that did not see one found it.
+* The model wrote searches such as `error|fail`, which matched nothing while `contains` was a single literal string.
+
+### Consequences
+
+* If more than 5,000 lines match, older lines are not scanned. The output says so.
+* A literal `|` cannot be searched for.
+
+---
+
+## ADR-021: Make Tool Results Explain Their Limits
+
+### Decision
+
+Tool results say what they do not cover. `query_metrics()` returns `data_from` and `covers_requested_range`. `query_logs()` returns `oldest_line_at`. Errors from `get_pod_logs()` and `describe_pod()` say why the request failed and which tool to use instead. The system prompt tells the agent to date an incident from Kubernetes events and log groups.
+
+### Why
+
+* In the baseline, 28 of 30 tool errors were `get_pod_logs()` calls for a previous container that did not exist, or for a deleted pod. The errors did not say why.
+* The agent often took the first metric point or log line as the start of the incident. It also assumed that the data covered the whole time range it asked for.
+
+### Consequences
+
+* A 400 error includes the reason Kubernetes gives, up to 300 characters.
+* Metric results are slightly larger.
+
+---
+
+## ADR-022: Rewrite an Incomplete Report Once
+
+### Decision
+
+After the final report, the agent checks for the seven required sections. If any is missing, it asks the model once to rewrite the report, with no tools. The rewrite is used only if it contains more of the sections than the first version. The final-report prompt also lists the sections.
+
+### Why
+
+* In the baseline, 5 of 10 reports for a healthy cluster left out the required sections. Every incident report used them.
+
+### Consequences
+
+* An incomplete report costs one more model request, about 20 to 60 seconds.
+* `agent/report.py` decides whether a section is present. The evaluation scorer uses the same code.
 
 ---
 
