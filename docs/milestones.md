@@ -315,237 +315,66 @@ Tasks:
 
 # M5 — Multi-Agent SRE Orchestration
 
-**Status: Planned**
+**Status: In progress**
 
-Introduce specialized agents only if the additional separation provides meaningful value.
-
-Potential architecture:
-
-```text
-                    SRE Orchestrator
-                           │
-             ┌─────────────┼─────────────┐
-             ▼             ▼             ▼
-       Kubernetes       Logs Agent    Metrics Agent
-          Agent
-             │             │             │
-             └─────────────┼─────────────┘
-                           ▼
-                       Diagnosis
-```
-
-### Kubernetes Agent
-
-Investigates:
-
-* Pods
-* Deployments
-* Services
-* Events
-* Workload state
-
-### Logs Agent
-
-Investigates:
-
-* Application logs
-* Error patterns
-* Log timelines
-* Loki log evidence
-
-### Metrics Agent
-
-Investigates:
-
-* Resource utilization
-* Error rates
-* Latency
-* Restart patterns
-* Incident timing
-
-### Orchestrator
-
-Combines evidence from the specialized agents and produces a unified diagnosis.
-
-* [ ] Define agent responsibilities
-* [ ] Define delegation rules
-* [ ] Implement orchestration
-* [ ] Correlate evidence
-* [ ] Compare single-agent and multi-agent approaches
-* [ ] Document whether multi-agent separation provides measurable value
+* [x] Build a version with separate agents for Kubernetes, logs and metrics, and an orchestrator
+* [ ] Compare it with the single agent on the same incidents
+* [ ] Keep it only if it is clearly better
 
 ---
 
 # M6 — Human Approval + Controlled Remediation
 
-**Status: Planned**
+**Status: Complete**
 
-Introduce carefully controlled remediation capabilities.
+The agent investigates and recommends. A person approves. A separate program acts.
 
-The agent must not autonomously modify infrastructure.
+* [x] Show the agent what changed between versions of a Deployment
+* [x] Roll back one Deployment to an earlier version
+* [x] Show the exact change and require approval from a person at a terminal
+* [x] Use the approver's own account, so Kubernetes checks and records who acted
+* [x] Refuse if the Deployment changed after it was shown
+* [x] Verify that the pods stay available
+* [x] Write an audit log, and stop if it cannot be written
+* [x] Test it with a real incident and a real rollback
 
-Potential workflow:
-
-```text
-Incident
-   │
-   ▼
-Investigation
-   │
-   ▼
-Diagnosis
-   │
-   ▼
-Recommended Remediation
-   │
-   ▼
-Human Approval
-   │
-   ▼
-Controlled Action
-   │
-   ▼
-Verification
-```
-
-Potential future actions could include:
-
-```text
-restart_workload()
-scale_deployment()
-apply_approved_change()
-```
-
-These actions must:
-
-* Require explicit approval
-* Be narrowly scoped
-* Be auditable
-* Validate parameters
-* Record who approved the action
-* Verify the result
-* Fail safely
-
-No unrestricted:
-
-```text
-kubectl exec
-kubectl apply
-kubectl delete
-```
+Restarting, scaling and applying other changes were left out, because none of them fixes the incidents seen so far. See ADR-024.
 
 ---
 
 # M7 — Documentation, Demo & Portfolio
 
-**Status: Planned**
+**Status: Complete**
 
-Prepare the project for public demonstration and portfolio use.
+### Website
+
+* [x] Replay two real incidents, from the change to the recovery
+* [x] Explain how the agent works and how accurate it is
+* [x] Installation guide for the demo and for other clusters
 
 ### Documentation
 
-* [ ] Complete README
-* [ ] Architecture diagram
-* [ ] Security model
-* [ ] Threat model
-* [ ] Tool documentation
-* [ ] Deployment instructions
-* [ ] Incident walkthrough
-* [ ] Architecture decisions
-* [ ] Milestone documentation
+* [x] README, architecture, decisions and milestones
+* [x] Threat model
+* [x] One-command demo setup, and one command to connect another namespace
 
 ### Testing
 
-* [x] Kubernetes tool tests
-* [ ] RBAC tests
-* [ ] Incident reproduction tests
-* [ ] Failure scenario tests
-* [ ] Security tests
-* [ ] Integration tests
-* [ ] MCP tool tests
-* [ ] Observability integration tests
-
-### Demo
-
-Demonstrate:
-
-```text
-Healthy Kubernetes workload
-        ↓
-Intentional failure
-        ↓
-CrashLoopBackOff
-        ↓
-AI investigation
-        ↓
-Evidence collection
-        ↓
-Root-cause diagnosis
-        ↓
-Incident report
-        ↓
-Human-approved remediation
-        ↓
-Recovery verification
-```
-
-### Portfolio
-
-* [ ] Architecture diagram
-* [ ] Short demo video
-* [ ] GitHub README
-* [ ] Technical write-up
-* [ ] LinkedIn post
+* [x] Kubernetes, metrics, logs and MCP tool tests
+* [x] Permission tests on a real cluster
+* [x] Incident and rollback test on a real cluster
+* [x] GitHub Actions runs all of them from an empty machine
 
 ---
 
 # Milestone Progress
 
-| Milestone | Description                             | Status   |
-| --------- | --------------------------------------- | -------- |
-| M1        | Local Kubernetes Incident Environment   | Complete |
-| M2        | AI SRE Investigation Agent              | Complete |
-| M3        | MCP Tool Server                         | Complete |
-| M4        | Open Source Metrics + Logs              | Complete |
-| M5        | Multi-Agent Orchestration               | Planned  |
-| M6        | Human Approval + Controlled Remediation | Planned  |
-| M7        | Documentation + Demo + Portfolio        | Planned  |
-
----
-
-# Architectural Progression
-
-The project intentionally grows in stages:
-
-```text
-M1
-Local Kubernetes
-      │
-      ▼
-M2
-AI Investigation
-      │
-      ▼
-M3
-MCP Tool Server
-      │
-      ▼
-M4
-Prometheus Metrics + Loki Logs
-      │
-      ▼
-M5
-Multi-Agent Orchestration
-      │
-      ▼
-M6
-Human Approval + Controlled Remediation
-      │
-      ▼
-M7
-Production-quality Documentation + Demo
-```
-
-Each milestone should provide a working system before additional complexity is introduced.
-
-The project deliberately avoids adding future infrastructure before the current milestone has been validated.
+| Milestone | Description | Status |
+| --- | --- | --- |
+| M1 | Local Kubernetes Incident Environment | Complete |
+| M2 | AI SRE Investigation Agent | Complete |
+| M3 | MCP Tool Server | Complete |
+| M4 | Open Source Metrics + Logs | Complete |
+| M5 | Multi-Agent Orchestration | In progress |
+| M6 | Human Approval + Controlled Remediation | Complete |
+| M7 | Documentation + Demo + Portfolio | Complete |

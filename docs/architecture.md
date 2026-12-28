@@ -1,746 +1,108 @@
-# AI Kubernetes SRE Agent — Architecture
+# Architecture
 
-## Overview
-
-The AI Kubernetes SRE Agent is a read-only incident investigation system for Kubernetes.
-
-The project is designed around a simple security principle:
+The agent investigates incidents in one Kubernetes namespace and writes a report. A person reads the report and decides whether to roll back. The two steps are separate programs with separate permissions.
 
 > **The agent should have eyes, but no hands.**
 
-The agent can inspect Kubernetes resources, collect evidence, analyze incidents, and recommend remediation.
-
-It cannot directly modify Kubernetes resources.
-
-The project is built incrementally through multiple milestones, starting with a local Kubernetes incident environment and progressing toward an MCP-based SRE workflow with open source observability.
-
----
-
-# M1: Local Kubernetes Incident Environment
-
-M1 provides a small, reproducible Kubernetes environment for testing AI-powered incident investigation.
-
-## Architecture
-
 ```text
-                         kind cluster
+ INVESTIGATE (automatic, read-only)          FIX (only with approval)
 
-                              │
-
-                         demo namespace
-
-                              │
-
-                ┌─────────────┴─────────────┐
-                │                           │
-          checkout-service              postgres
-                │                           │
-                │ DATABASE_URL              │
-                └───────────┬───────────────┘
-                            │
-                     postgres Service
-                       ClusterIP
-                            │
-                            ▼
-                    PostgreSQL Pod
+ Local model  <-->  Agent                    You
+ (Ollama)           agent/agent.py            |  read the report
+                      |  MCP over stdio       v
+                      v                      Rollback command
+                    MCP server               agent/remediate.py
+                    agent/mcp_server.py       |  shows the exact change,
+                      |                       |  waits for your approval
+        +-------------+-----------+           |
+        v             v           v           |
+   Kubernetes    Prometheus     Loki          |
+        ^             ^           ^           |
+        |       metrics from   logs from      |
+        |       kubelet, KSM,  Fluent Bit     |
+        |       the service                   |
+        |                                     |
+ read-only account                      your own account
+ sre-agent                              checked by Kubernetes RBAC
+        |                                     |
+        +-----------> Kubernetes API <--------+
 ```
 
 ## Components
 
-### checkout-service
-
-A small web service that records an order in PostgreSQL for each request and exposes Prometheus metrics. Its source is in `checkout/`.
-
-Its healthy configuration connects to:
-
-```text
-postgres:5432
-```
-
-The application serves requests after successfully connecting to PostgreSQL. `checkout-traffic` sends it about two requests per second.
-
-### PostgreSQL
-
-A single PostgreSQL 16 pod provides the application dependency.
-
-It is exposed through a Kubernetes ClusterIP Service named `postgres`.
-
-Applications should use the Kubernetes Service rather than the PostgreSQL Pod IP because Pod IPs are ephemeral.
-
-### Incident Generator
-
-`broken-checkout.yaml` intentionally changes the database hostname:
-
-```text
-postgres:5432
-
-      ↓
-
-wrong-host:5432
-```
-
-The application exits with status code `1` when the connection fails.
-
-Kubernetes restarts the container and eventually reports:
-
-```text
-CrashLoopBackOff
-```
-
-This provides a deterministic and reproducible incident for testing the SRE investigation workflow.
-
-`failing-checkout.yaml` creates a second incident. It sets `DATABASE_TIMEOUT_MS` to 20, which is shorter than the order query of about 50 ms. Requests are retried and then fail with HTTP 500, while the pod stays ready. This incident is visible in metrics and logs, but not in pod status.
-
-## Incident Investigation
-
-The failure can be investigated using:
-
-1. Pod status
-2. Pod description
-3. Container logs
-4. Kubernetes events
-5. Services
-6. Endpoints
-7. PostgreSQL health
-
-The investigation demonstrated that:
-
-* `checkout-service` repeatedly failed
-* The container exited with code `1`
-* Kubernetes reported `BackOff` events
-* Application logs showed `wrong-host:5432`
-* The PostgreSQL Service existed
-* The PostgreSQL Service had a healthy endpoint
-* PostgreSQL was accepting connections
-
-Therefore, the root cause was an invalid database hostname in `checkout-service`.
-
-## Kubernetes Service and Endpoint Model
-
-The PostgreSQL Service provides a stable virtual entry point:
-
-```text
-postgres:5432
-
-      ↓
-
-ClusterIP
-
-      ↓
-
-PostgreSQL Service
-
-      ↓
-
-Endpoint:10.244.0.5:5432
-
-      ↓
-
-PostgreSQL Pod
-```
-
-The ClusterIP belongs to the Service and remains stable for the lifetime of the Service.
-
-The endpoint IP belongs to the actual backend Pod and can change when Kubernetes replaces the Pod.
-
-Applications therefore connect to the Service rather than directly to the Pod IP.
-
----
-
-# Security Boundary
-
-The SRE agent uses the `sre-agent` ServiceAccount.
-
-It is bound to the `sre-readonly` Role.
-
-The agent can inspect Kubernetes resources but cannot modify them.
-
-## Allowed Operations
-
-The ServiceAccount is granted read-only access to the resources required for incident investigation.
-
-Examples include:
-
-* Get, list, and watch Pods
-* Get Pod logs
-* Get, list, and watch Deployments
-* Get, list, and watch ReplicaSets
-* Get, list, and watch Services
-* Get, list, and watch Events
-* Get, list, and watch Endpoints
-
-## Disallowed Operations
-
-The agent is not granted permissions for:
-
-* Create
-* Update
-* Patch
-* Delete
-
-The agent therefore cannot directly modify the Kubernetes environment.
-
-This boundary is enforced by Kubernetes RBAC rather than relying only on application-level restrictions.
-
-The verified permissions include:
-
-```text
-get pods       → yes
-get pods/log   → yes
-delete pods    → no
-create deploy  → no
-```
-
----
-
-# Design Principle
-
-> **The agent should have eyes, but no hands.**
-
-The agent can:
-
-* Collect evidence
-* Inspect Kubernetes resources
-* Analyze failures
-* Identify probable root causes
-* Recommend remediation
-* Produce incident reports
-
-The agent cannot:
-
-* Delete Pods
-* Create Deployments
-* Modify Kubernetes resources
-* Execute arbitrary shell commands
-* Execute arbitrary `kubectl` commands
-
-This provides a clear separation between investigation and remediation.
-
----
-
-# M2: AI SRE Investigation Architecture
-
-M2 introduces the AI investigation layer.
-
-```text
-                         AI SRE Agent
-                              │
-                              ▼
-                     Explicit Tool Layer
-                              │
-                              ▼
-                  Kubernetes Python Client
-                              │
-                              ▼
-                       Kubernetes API
-                              │
-                              ▼
-                       Read-only RBAC
-                              │
-                              ▼
-                         Kubernetes
-```
-
-The AI does not receive arbitrary shell access or unrestricted `kubectl` access.
-
-Instead, it interacts with explicitly defined read-only tools.
-
-## Investigation Tools
-
-The current tool layer provides:
-
-```text
-get_pods()
-
-get_pod_logs()
-
-describe_pod()
-
-get_events()
-
-get_deployment()
-
-get_services()
-
-get_endpoints()
-```
-
-Each tool has a specific purpose and explicit parameters.
-
-The tools use the Kubernetes Python client to communicate with the Kubernetes API.
-
-The AI therefore decides **what evidence it needs**, while the tool layer controls **what operations are available**.
-
-## Tool Responsibilities
-
-### `get_pods()`
-
-Returns bounded information about Pods in a namespace, including:
-
-* Pod name
-* Namespace
-* Phase
-* Readiness
-* Restart count
-* Node
-
-### `get_pod_logs()`
-
-Retrieves bounded container logs.
-
-Log retrieval is limited to a defined number of lines to prevent unnecessarily large responses.
-
-Each line starts with its UTC time, to the second, so the agent can tell lines from an earlier incident from current ones.
-
-The tool also supports retrieving logs from a previous container instance when available.
-
-If no previous container exists, or the pod has been deleted, the error says so and what to use instead, such as `query_logs()` for a deleted pod.
-
-### `describe_pod()`
-
-Returns diagnostic Pod information including:
-
-* Container state
-* Readiness
-* Restart count
-* Exit information
-* Pod IP
-* Node
-* Related events
-
-### `get_events()`
-
-Retrieves Kubernetes events from the namespace to identify scheduling, startup, failure, and restart-related activity.
-
-### `get_deployment()`
-
-Returns deployment-level information including:
-
-* Desired replicas
-* Ready replicas
-* Available replicas
-* Container image
-* Container ports
-* Environment configuration
-
-Sensitive environment values are redacted before being exposed to the AI.
-
-For example:
-
-```text
-postgresql://postgres:password@wrong-host:5432/orders
-```
-
-is returned as:
-
-```text
-postgresql://postgres:***@wrong-host:5432/orders
-```
-
-### `get_services()`
-
-Returns Kubernetes Service information including:
-
-* Service name
-* Service type
-* ClusterIP
-* Ports
-* Selectors
-
-### `get_endpoints()`
-
-Returns backend endpoint information associated with Kubernetes Services.
-
-This allows the agent to determine whether a Service has healthy backend targets.
-
----
-
-# AI Investigation Flow
-
-The investigation starts with a user request such as:
-
-```text
-Investigate why checkout-service is failing.
-```
-
-The AI can then gather evidence through the explicit tools.
-
-```text
-User
-  │
-  │ "Investigate checkout-service"
-  ▼
-AI SRE Agent
-  │
-  ├── get_pods()
-  │
-  ├── get_pod_logs()
-  │
-  ├── describe_pod()
-  │
-  ├── get_events()
-  │
-  ├── get_deployment()
-  │
-  ├── get_services()
-  │
-  └── get_endpoints()
-          │
-          ▼
-   Evidence collection
-          │
-          ▼
-   Root-cause analysis
-          │
-          ▼
-   Incident report
-```
-
-The agent is expected to continue gathering evidence until it has enough information to establish a root-cause hypothesis.
-
-It should not simply identify an unhealthy Pod and stop the investigation.
-
----
-
-# Root-Cause Reasoning
-
-The agent is instructed to distinguish between:
-
-1. Observed facts
-2. Suspected or contributing factors
-3. Root cause supported by evidence
-4. Recommended remediation
-
-A configuration value should not automatically be considered a root cause merely because it looks unusual.
-
-The agent should establish a direct causal evidence chain.
-
-For the intentionally broken checkout incident, the evidence chain is:
-
-```text
-DATABASE_URL
-      │
-      ▼
-wrong-host:5432
-      │
-      ▼
-Application logs:
-"wrong-host:5432 - no response"
-      │
-      ▼
-PostgreSQL Service:
-postgres:5432
-      │
-      ▼
-Healthy PostgreSQL endpoint
-      │
-      ▼
-Database connection failure
-      │
-      ▼
-Container exits
-      │
-      ▼
-Kubernetes BackOff / CrashLoopBackOff
-```
-
-The resulting root cause is:
-
-```text
-Invalid database hostname configured in DATABASE_URL.
-```
-
-This distinction between evidence and assumption is important because an SRE investigation should prioritize causal evidence over assumptions.
-
----
-
-# Incident Report
-
-The AI produces a structured incident report containing:
-
-```text
-Incident
-Status
-Root Cause
-Evidence
-Impact
-Recommended Remediation
-Action Taken
-```
-
-The report must clearly distinguish:
-
-* Observed evidence
-* Inference
-* Recommendations
-
-The `Action Taken` section explicitly states that no Kubernetes resources were modified during the investigation.
-
-If the report leaves out any of these sections, the agent asks the model once to rewrite it, with no tools available. The rewrite is used only if it contains more of the sections than the first version.
-
-For example:
-
-```text
-Action Taken:
-No Kubernetes resources were modified.
-The investigation used read-only Kubernetes tools.
-```
-
-The agent should also avoid claiming external service impact unless the available evidence establishes that impact.
-
-For example, if a workload has zero ready replicas but there is no evidence of external traffic or a Service exposing it, the report should distinguish workload availability from confirmed user impact.
-
----
-
-# Agent Safety Controls
-
-M2 introduces several controls around the AI investigation loop.
-
-## Explicit Tool Access
-
-The AI can only request operations represented by defined tools.
-
-There is no generic:
-
-```text
-execute_kubectl()
-```
-
-or:
-
-```text
-run_shell()
-```
-
-tool.
-
-This prevents the AI from turning a natural-language request into arbitrary commands against the cluster.
-
-## Read-Only Kubernetes Identity
-
-The Kubernetes ServiceAccount used by the agent is restricted through RBAC.
-
-Application-level tool restrictions therefore have a second enforcement layer at the Kubernetes API.
-
-## Bounded Investigation Loop
-
-The AI investigation loop has a maximum number of iterations.
-
-This prevents an unexpected model behavior from causing an unbounded sequence of tool calls.
-
-The current limit is:
-
-```text
-10 iterations
-```
-
-If the limit is exceeded, the agent stops instead of continuing indefinitely.
-
-## Secret Redaction
-
-Deployment environment values are inspected for sensitive information before being returned to the AI.
-
-Sensitive values such as passwords, tokens, secrets, and keys are redacted.
-
-Database connection URLs are also sanitized so credentials are not exposed.
-
----
-
-# M2 Architecture
-
-The complete M2 flow is:
-
-```text
-                         User
-                           │
-                           ▼
-                    AI SRE Agent
-                           │
-                           │ Tool Calls
-                           ▼
-                  Explicit Tool Layer
-                           │
-                           ▼
-                Kubernetes Python Client
-                           │
-                           ▼
-                    Kubernetes API
-                           │
-                           ▼
-                    Kubernetes RBAC
-                           │
-                    ┌──────┴──────┐
-                    │             │
-                  Allow         Deny
-                    │             │
-                    ▼             ▼
-              Read-only       Mutations
-              inspection      rejected
-                    │
-                    ▼
-               Kubernetes
-```
-
-The AI therefore has visibility into the environment without having permission to change it.
-
----
-
-# M1 Outcome
-
-M1 establishes a reproducible Kubernetes incident environment with:
-
-* A healthy PostgreSQL dependency
-* A checkout service
-* A deterministic failure scenario
-* CrashLoopBackOff behavior
-* Observable application logs
-* Observable Kubernetes events
-* Kubernetes Services and Endpoints
-* A reproducible investigation path
-* Read-only Kubernetes RBAC
-* A clear security boundary for future AI tooling
-
-M1 provides the operational foundation for building the AI-powered SRE investigation agent in M2.
-
----
-
-# M2 Outcome
-
-M2 introduces the AI-powered investigation layer with:
-
-* Explicit Kubernetes investigation tools
-* Kubernetes Python client integration
-* Autonomous tool calling
-* Evidence-driven investigation
-* Root-cause analysis
-* Structured incident reports
-* Bounded investigation iterations
-* Secret redaction
-* Read-only Kubernetes RBAC
-* No automatic remediation
-
-The agent can investigate the intentionally broken `checkout-service` workload and identify the invalid database hostname using Kubernetes evidence.
-
-The agent does not modify Kubernetes resources.
-
----
-
-# M3: MCP Tool Server Architecture
-
-M3 introduces the Model Context Protocol (MCP) as the communication
-layer between the AI investigation agent and Kubernetes tools.
-
-The MCP server does not replace the existing Kubernetes tool layer.
-It exposes the existing functions through a standardized tool interface.
-
-## Architecture
-
-```text
-                         User
-                           │
-                           ▼
-                    AI SRE Agent
-                           │
-                           ▼
-                       MCP Client
-                           │
-                    stdio transport
-                           │
-                           ▼
-                       MCP Server
-                           │
-                    Tool Discovery
-                    and Invocation
-                           │
-                           ▼
-                  Existing Python Tools
-                       agent/tools.py
-                           │
-                           ▼
-                Kubernetes Python Client
-                           │
-                           ▼
-                    Kubernetes API
-                           │
-                           ▼
-                    Kubernetes RBAC
-                           │
-                    ┌──────┴──────┐
-                    │             │
-                  Allow         Deny
-                    │             │
-                    ▼             ▼
-              Read-only       Mutations
-              inspection      rejected
-```
-
----
-
-# M4: Open Source Observability Architecture
-
-Until M3, the agent could see only the current state of the cluster. It missed incidents that were already over, and incidents where pods look healthy but requests fail.
-
-M4 adds metrics and log history. Everything runs locally on open source tools.
-
-## Architecture
-
-```text
-                    AI SRE Agent  ◄────►  Ollama
-                     MCP Client          qwen3.5:4b
-                         │
-                         ▼
-                     MCP Server
-                         │
-        ┌────────────────┼────────────────┐
-        ▼                ▼                ▼
-  agent/tools.py  agent/metrics.py  agent/logs.py
-        │                │                │
-        ▼                ▼                ▼
-  Kubernetes API     Prometheus         Loki
-                         ▲                ▲
-                         │                │
-                kube-state-metrics    Fluent Bit
-                kubelet
-                checkout-service
-```
-
-## Evidence Sources
-
-| Source | Question it answers | Tools |
+| Component | File | What it does |
 |---|---|---|
-| Kubernetes | What is the state now? | The seven Kubernetes tools |
-| Prometheus | How did the numbers change over time? | `query_metrics()` |
-| Loki | What did the logs say, even from deleted pods? | `query_logs()` |
+| Agent | `agent/agent.py` | Runs the loop: ask the model, run the tool it chose, return the result, repeat. Writes the report |
+| MCP server | `agent/mcp_server.py` | Offers the tools. Checks inputs and permissions, limits outputs, explains errors |
+| Kubernetes tools | `agent/tools.py`, `agent/history.py` | Current state, and what changed between versions |
+| Metrics and logs | `agent/metrics.py`, `agent/logs.py` | Build the PromQL and LogQL queries and summarize the results |
+| Redaction | `agent/redact.py` | Hides passwords in settings, URLs and logs |
+| Report check | `agent/report.py` | Finds missing report sections |
+| Rollback | `agent/remediate.py` | Shows a change, asks for approval, applies it, checks it, records it |
+| Evaluation | `evaluation/` | Runs incidents repeatedly and scores the reports |
 
-## Security Boundary
+The agent starts the MCP server as a child process. Any other MCP client can start it too, with `python -m agent.mcp_server`.
 
-Kubernetes RBAC limits the agent to the `demo` namespace, but Prometheus and Loki have no per-namespace authorization here. The boundary is therefore enforced when data is collected: both store workload data from the `demo` namespace only.
+## The investigation loop
 
-The agent chooses from a fixed list of metrics and filters logs by literal text, with `|` between alternative terms. It cannot send PromQL or LogQL.
+1. The agent sends the question, the instructions and the list of tools to the model.
+2. The model asks for one or more tools. The agent runs only tools that the MCP server offers.
+3. The results go back to the model, which asks for more or writes the report.
+4. After nine rounds, the tenth has no tools and must produce the report, so the evidence is not lost.
+5. If the report misses one of its seven sections, the agent asks once for a rewrite. It keeps the rewrite only if it has more of the sections.
 
-Log text is not redacted. Secrets or personal data that an application writes to its logs are visible to the agent.
+The seven sections are Incident, Status, Root Cause, Evidence, Impact, Recommended Remediation and Action Taken.
 
-## Bounded Investigation
+## The tools
 
-The agent has ten iterations. The last one has no tools and is reserved for the report, so collected evidence is not lost when the limit is reached.
+| Tool | Question it answers |
+|---|---|
+| `get_pods` | Which pods exist, and are they ready? |
+| `describe_pod` | Why is a container waiting, and how did its last run end? |
+| `get_events` | What did Kubernetes warn about, and when? |
+| `get_pod_logs` | What does one pod log now, or before its last restart? |
+| `get_deployment` | What are the current settings? |
+| `get_deployment_history` | What changed, when, and with which program? |
+| `get_services`, `get_endpoints` | Which addresses exist, and which pods answer them? |
+| `query_metrics` | How did errors, latency, traffic, restarts, CPU and memory change over time? |
+| `query_logs` | What did the logs say, even from deleted pods? |
 
-Tool outputs are kept small, because large prompts make each step of a local model slower.
+A small local model reads every result, so results are built to be short and hard to misread:
 
-## M4 Outcome
+- **Repeated log lines are grouped** with a count and the first and last time. In the first evaluation, one noisy pod filled the output and hid the line that explained the failure.
+- **History shows only differences.** `get_deployment_history` compares the ReplicaSets that Kubernetes keeps for each version. The model sees `DATABASE_TIMEOUT_MS: 1000 -> 20`, not two full manifests.
+- **Results say what they do not cover**, such as when the data starts, or that older lines were left out.
+- **Errors say what to do next.** A request for a deleted pod's logs points to `query_logs`.
 
-In live tests, the agent identified the root cause of:
+The model never writes PromQL, LogQL or shell commands. It picks a metric from a fixed list and searches logs for literal text.
 
-* A crash loop caused by a wrong database hostname
-* The same failure after it was over and the pod had been replaced
-* Requests that all failed while the pod stayed ready
+## Permissions
 
-Each scenario was tested only a few times, and the reports still contained some wrong details. They need human review.
+The agent uses the `sre-agent` ServiceAccount. Its Role allows only `get` and `list`, only in one namespace, and not for Secrets or ConfigMaps. Kubernetes enforces this, whatever the model asks for.
 
----
+Prometheus and Loki do not check who asks. Before each query, the MCP server asks Kubernetes whether the agent's account may read that namespace, and refuses if not. The same Role therefore covers all three sources.
 
-# Future Architecture
+## Rollback
 
-Later milestones may add:
+`agent/remediate.py` is a separate program. No model runs in it, and no tool can start it.
 
-* Multi-agent investigation
-* Human-approved remediation
+1. It compares the current version with an earlier one and prints the cluster, the Deployment and every setting that would change.
+2. It waits for a person to type the Deployment's name. It refuses input from a script.
+3. It writes the approval to an audit log. If that fails, it stops.
+4. It applies the earlier version with your own account. If the Deployment changed after it was shown, Kubernetes rejects the request.
+5. It waits until all pods have stayed available for 30 seconds, and records the result.
+
+It can only return a Deployment to a version that already ran. It cannot apply a change that a model suggested. It does not check whether requests succeed: run the agent again for that.
+
+See [security.md](security.md) for what these limits do and do not cover.
+
+## The demo
+
+`checkout-service` saves an order in PostgreSQL for each request. `checkout-traffic` sends it about two requests per second. There are two incidents:
+
+| Manifest | What changes | What you see |
+|---|---|---|
+| `broken-checkout.yaml` | `DATABASE_URL` points to `wrong-host` | The pod crashes and restarts |
+| `failing-checkout.yaml` | `DATABASE_TIMEOUT_MS` is 20, but the query needs about 50 ms | Every request fails while the pod stays ready |
+
+Prometheus and Loki keep 24 hours of data from the `demo` namespace, and lose it when their pods are deleted.

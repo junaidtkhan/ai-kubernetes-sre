@@ -650,6 +650,66 @@ After the final report, the agent checks for the seven required sections. If any
 
 ---
 
+## ADR-023: Show the Agent What Changed
+
+### Decision
+
+`get_deployment_history()` compares the versions of a Deployment that Kubernetes keeps as ReplicaSets, and returns only the settings that differ. It also returns when, and with which program, the Deployment was last changed. The agent's Role may now list ReplicaSets.
+
+### Why
+
+* Most incidents follow a change, and "what changed?" is the first question a person asks.
+* In the baseline, the agent said "Kubernetes repaired itself" when someone had corrected the Deployment, and twice blamed a correct hostname when a timeout had changed. It had no way to see the change.
+* The data is already in Kubernetes. Git or a deployment tool would need more access.
+
+### Consequences
+
+* The first run with this tool saw the harmful change, then reported "no incident" without reading any logs. All 40 baseline runs had read them. The agent now asks the model once to search the logs if it has not done so.
+* Changes inside ConfigMaps and Secrets are not visible.
+* Kubernetes keeps ten old versions by default.
+
+---
+
+## ADR-024: Roll Back in a Separate Program, With the Approver's Account
+
+### Decision
+
+`agent/remediate.py` rolls back one Deployment to an earlier version. It shows the exact change, waits for a person at a terminal to type the Deployment's name, applies it, and checks that the pods stay available for 30 seconds. It is not an MCP tool, and the agent cannot start it.
+
+It uses the approver's own kubeconfig, not a shared account.
+
+### Why
+
+* A model that reads untrusted logs must not be one step away from a write. With a separate program, a misled model can only write a wrong report.
+* The change shown comes from Kubernetes, not from the model's text.
+* With a personal account, Kubernetes checks the right person's permissions and its audit log shows their name. A shared write account would hide who approved, and would be one more credential to protect.
+* Going back to a version that already ran is the smallest useful action. Restarting, scaling and editing were left out: none of them fixes the incidents seen so far.
+
+### Consequences
+
+* The person must have permission to change the Deployment.
+* Healthy pods do not prove that requests succeed. The program says so, and suggests running the agent again.
+* If a tool manages the Deployment from Git, the change must also be corrected there.
+
+---
+
+## ADR-025: Apply the Agent's Kubernetes Permissions to Logs and Metrics
+
+### Decision
+
+Before each Prometheus or Loki query, the MCP server asks Kubernetes whether the agent's account may read that namespace. If not, the query is not sent.
+
+### Why
+
+* Prometheus and Loki often hold data from every namespace and do not check who asks. In the demo they collect only one namespace, but on a real cluster the agent could have read any namespace's logs.
+* One Role then decides for all three sources.
+
+### Consequences
+
+* Logs and metrics are unavailable to the agent when the Kubernetes API is down.
+
+---
+
 ## Security Principle
 
 The core security principle of this project is:
