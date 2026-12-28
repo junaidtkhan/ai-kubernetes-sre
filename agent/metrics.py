@@ -155,7 +155,9 @@ def query_metrics(
         "/api/v1/query_range",
         {
             "query": build_query(metric, namespace, pod_name, window),
-            "start": end - duration,
+            # Count back from the end. Prometheus steps forward from the start,
+            # so otherwise the newest data could fall after the last point.
+            "start": end - step * (MAX_POINTS - 1),
             "end": end,
             "step": step,
         },

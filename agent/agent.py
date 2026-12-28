@@ -50,6 +50,13 @@ FINAL_REPORT_PROMPT = (
     f"these sections, as headings: {REPORT_SECTIONS}."
 )
 
+LOG_TOOLS = {"query_logs", "get_pod_logs"}
+
+CHECK_LOGS_PROMPT = (
+    "You have not read any logs yet. Use query_logs to search the whole "
+    "namespace for errors, then continue or write the report."
+)
+
 REWRITE_PROMPT = (
     "Your report is missing required sections: {missing}. Rewrite it using "
     f"exactly these sections, as headings: {REPORT_SECTIONS}. Keep the same "
@@ -91,6 +98,8 @@ SYSTEM_PROMPT = (
     "- Use query_metrics when timing or resource usage matters, such as when restarts began or whether memory approached its limit.\n"
     "- A Ready pod can still serve slow or failing requests. If no pod is unhealthy, check error_percent, latency_p95, and request_rate, then look for the reason in logs and deployment configuration.\n"
     "- When a workload fails or has failed, use get_deployment_history to see what changed, and compare the time of the change with the first failure.\n"
+    "- A change is a lead, not proof. Check in the logs whether failures followed it.\n"
+    "- Before you report that there is no incident, search the whole namespace for errors with query_logs.\n"
     "- Kubernetes restarts containers but never corrects configuration. If an incident ended because the settings changed, say that the Deployment was changed, not that Kubernetes repaired itself.\n"
     "- Missing metrics are not evidence of zero usage or of health. If metrics are unavailable, say so and continue with Kubernetes evidence.\n"
     "- Use query_logs to search log history across restarts and deleted pods. When a failure is over or its pod was replaced, first search the whole namespace without pod_name. If it is unavailable, use get_pod_logs.\n"
@@ -217,6 +226,8 @@ async def investigate(
 
         # Only tools discovered from MCP are eligible for execution.
         allowed_tools = {tool["function"]["name"] for tool in tools}
+        # Logs are required evidence. Tick them off if there are no log tools.
+        logs_checked = not LOG_TOOLS & allowed_tools
 
         for iteration in range(max_iterations):
             request = {
@@ -242,6 +253,13 @@ async def investigate(
                 "tool_calls": len(message.tool_calls or []),
             })
 
+            if not message.tool_calls and not logs_checked and "tools" in request:
+                # Ask once. A model that found a likely cause may stop too early.
+                logs_checked = True
+                messages.append({"role": "assistant", "content": message.content or ""})
+                messages.append({"role": "user", "content": CHECK_LOGS_PROMPT})
+                continue
+
             if not message.tool_calls:
                 record["report"] = rewrite_if_incomplete(
                     message.content or "",
@@ -254,6 +272,7 @@ async def investigate(
 
             for tool_call in message.tool_calls:
                 tool_name = tool_call.function.name
+                logs_checked = logs_checked or tool_name in LOG_TOOLS
 
                 try:
                     arguments = json.loads(

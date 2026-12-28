@@ -382,3 +382,29 @@ async def test_agent_keeps_the_draft_if_the_rewrite_is_worse(monkeypatch):
 def test_final_report_prompt_lists_the_sections():
     for name in SECTIONS:
         assert name in agent.FINAL_REPORT_PROMPT
+
+
+@pytest.mark.anyio
+async def test_agent_must_read_logs_before_it_reports(monkeypatch):
+    fake_mcp = FakeMCP()
+    fake_openai = FakeOpenAI()
+    fake_openai.chat = FakeChat(fake_openai)
+    fake_openai.responses = [text_response(REPORT), text_response(REPORT)]
+    list_tools = fake_mcp.list_tools
+
+    async def list_tools_with_logs():
+        result = await list_tools()
+        result.tools.append(SimpleNamespace(
+            name="query_logs", description="Search logs", input_schema={}
+        ))
+        return result
+
+    fake_mcp.list_tools = list_tools_with_logs
+    monkeypatch.setattr(agent, "Client", lambda params: fake_mcp)
+    monkeypatch.setattr(agent, "get_openai_client", lambda: fake_openai)
+
+    # The model is asked once, and may then still decide to report.
+    assert await agent.ask_ai("Is checkout healthy?") == REPORT
+    assert len(fake_openai.requests) == 2
+    assert fake_openai.requests[1]["messages"][-1]["content"] == agent.CHECK_LOGS_PROMPT
+    assert "tools" in fake_openai.requests[1]

@@ -105,6 +105,20 @@ def test_reports_when_the_data_starts(prometheus, monkeypatch, data_start, cover
     assert result["covers_requested_range"] is covers
 
 
+@pytest.mark.parametrize("minutes", [5, 30, 60, 360])
+def test_the_last_point_is_now(prometheus, monkeypatch, minutes):
+    # An incident that started a minute ago must not fall after the last point.
+    monkeypatch.setattr(metrics.time, "time", lambda: 1_800_000_000)
+
+    metrics.query_metrics("demo", "error_percent", minutes=minutes)
+
+    [call] = prometheus["calls"]
+    start, end, step = (call["params"][key] for key in ("start", "end", "step"))
+    assert end == 1_800_000_000
+    assert (end - start) % step == 0
+    assert start <= end - minutes * 60
+
+
 def test_no_data_does_not_cover_the_range(prometheus):
     result = metrics.query_metrics("demo", "restarts")
 
