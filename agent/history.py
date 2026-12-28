@@ -121,17 +121,35 @@ def last_change(deployment) -> dict | None:
     }
 
 
+def templates_by_revision(replica_sets: list) -> dict:
+    """Map every known revision number to its pod template.
+
+    Returning to an earlier version reuses its ReplicaSet under a new number,
+    so one ReplicaSet can stand for several revisions.
+    """
+    templates = {}
+
+    for replica_set in replica_sets:
+        earlier = replica_set.metadata.annotations.get(REVISION_HISTORY)
+        numbers = map(int, earlier.split(",")) if earlier else []
+        for number in (revision_number(replica_set), *numbers):
+            templates[number] = replica_set.spec.template
+
+    return templates
+
+
 def summarize_history(deployment, replica_sets: list) -> dict:
+    templates = templates_by_revision(replica_sets)
     revisions = []
 
-    for index, replica_set in enumerate(replica_sets[:MAX_REVISIONS]):
-        # Returning to an earlier version reuses its ReplicaSet, so the
-        # creation time is not when this revision was rolled out.
-        earlier = (replica_set.metadata.annotations or {}).get(REVISION_HISTORY)
-        previous = replica_sets[index + 1] if index + 1 < len(replica_sets) else None
+    for replica_set in replica_sets[:MAX_REVISIONS]:
+        number = revision_number(replica_set)
+        # A reused ReplicaSet was not created when this revision was rolled out.
+        earlier = replica_set.metadata.annotations.get(REVISION_HISTORY)
+        previous = max((other for other in templates if other < number), default=None)
 
         revisions.append({
-            "revision": revision_number(replica_set),
+            "revision": number,
             "created_at": (
                 None
                 if earlier
@@ -141,9 +159,9 @@ def summarize_history(deployment, replica_sets: list) -> dict:
             ),
             "same_as_earlier_revision": earlier,
             "changes_from_previous": (
-                compare(previous.spec.template, replica_set.spec.template)
-                if previous
-                else None
+                None
+                if previous is None
+                else compare(templates[previous], replica_set.spec.template)
             ),
         })
 

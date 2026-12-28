@@ -71,6 +71,24 @@ def test_a_reused_revision_does_not_report_a_misleading_time():
     assert revision["same_as_earlier_revision"] == "1,3"
 
 
+def test_shows_the_harmful_change_after_returning_to_an_earlier_revision():
+    # Revisions 1 (image app:1), 2 (good), 3 (broken), then back to 2 as 4.
+    first = make_replica_set(1, make_template({"HOST": "postgres"}))
+    good = make_replica_set(4, make_template({"HOST": "postgres"}, "app:2"), earlier="2")
+    broken = make_replica_set(3, make_template({"HOST": "wrong-host"}, "app:2"))
+
+    revisions = summarize_history(
+        make_deployment(good.spec.template), [good, broken, first]
+    )["revisions"]
+
+    host = "containers.app.env.HOST"
+    assert [(r["revision"], r["changes_from_previous"]) for r in revisions] == [
+        (4, [{"field": host, "before": "wrong-host", "after": "postgres"}]),
+        (3, [{"field": host, "before": "postgres", "after": "wrong-host"}]),
+        (1, None),
+    ]
+
+
 def test_last_change_ignores_the_controller_and_scaling():
     def edit(manager, minutes, subresource=None):
         return client.V1ManagedFieldsEntry(
