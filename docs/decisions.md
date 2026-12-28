@@ -734,6 +734,7 @@ Both versions investigated the same 11 incidents on the same cluster, in alterna
 ### Consequences
 
 * The comparison was planned for 20 incidents and stopped after 11. With every cause found by the single agent, the other version could no longer be clearly better.
+* Reading the reports also showed a bug in the history tool. After a return to an earlier version, it hid the harmful change, and reports from both versions mixed up the change and its fix. This is fixed, and not counted in the table.
 * `query_metrics` and `query_logs` now say when a pod name may be wrong, instead of only returning nothing. That could have prevented three of the four wrong statements, but not the extra time.
 * The question is worth asking again if the evidence no longer fits into one conversation, or with a larger model.
 
