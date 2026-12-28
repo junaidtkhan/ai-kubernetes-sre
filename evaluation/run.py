@@ -119,22 +119,6 @@ def check_clean_logs() -> None:
             raise RuntimeError(f"Healthy {deployment} logged an error:\n{logs[-3000:]}")
 
 
-def wait_for_postgres(timeout: int = 120) -> None:
-    wait_for_pods("demo", "app=postgres")
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            kubectl(
-                "-n", "demo", "exec", "deployment/postgres", "--",
-                "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "orders",
-                timeout=20,
-            )
-            return
-        except RuntimeError:
-            time.sleep(2)
-    raise RuntimeError("Postgres did not accept connections")
-
-
 class PortForwards:
     def __init__(self, log_dir: Path):
         self.log_dir = log_dir
@@ -216,12 +200,7 @@ def reset_cluster(forwards: PortForwards) -> None:
             "-n", "demo", "rollout", "status", f"deployment/{deployment}",
             "--timeout=240s", timeout=260,
         )
-        if deployment == "postgres":
-            # Postgres has no readiness probe, so Ready does not mean it
-            # accepts connections. Otherwise the healthy checkout pod logs a
-            # connection error.
-            wait_for_postgres()
-    wait_for_pods("demo")
+        wait_for_pods("demo", f"app={deployment}")
 
     kubectl("-n", "demo", "scale", "deployment/checkout-traffic", "--replicas=1")
     kubectl(
