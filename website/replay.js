@@ -314,10 +314,10 @@ async function load(name) {
   reset();
 }
 
-// Written by hand after comparing each report with its evidence.
+// Not generated: written after comparing each report with its evidence.
 const CHECKED = {
-  crash_loop: "<strong>Checked by hand:</strong> the cause, the time of the change and the suggested rollback are right. One detail is wrong. The report gives the time of the change as the time of the first failure, which came one second later.",
-  failing_requests: "<strong>Checked by hand:</strong> the cause, the time of the change and the suggested rollback are right. One detail is wrong. The report says that the client cancelled the queries. Postgres cancelled them, because checkout set the 20 ms limit.",
+  crash_loop: "<strong>Checked against the evidence:</strong> the cause, the time of the change and the suggested rollback are right. One detail is wrong. The report gives the time of the change as the time of the first failure, which came one second later.",
+  failing_requests: "<strong>Checked against the evidence:</strong> the cause, the time of the change and the suggested rollback are right. One detail is wrong. The report says that the client cancelled the queries. Postgres cancelled them, because checkout set the 20 ms limit.",
 };
 
 $("play").addEventListener("click", () => {
