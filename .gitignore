@@ -8,3 +8,4 @@ __pycache__/
 !.env.example
 # Evaluation output: full transcripts, kept local.
 evaluation/results/
+remediation-audit.jsonl

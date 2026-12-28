@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 
 from agent.query_api import get_query_result
+from agent.redact import redact
 
 
 DEFAULT_LOKI_URL = "http://localhost:3100"
@@ -137,7 +138,7 @@ def query_logs(
                 **group,
                 "first": format_time(group["first"]),
                 "last": format_time(group["last"]),
-                "line": shorten(group["line"]),
+                "line": shorten(redact(group["line"])),
             }
             for group in kept
         ],

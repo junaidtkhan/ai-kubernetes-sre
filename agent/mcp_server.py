@@ -91,13 +91,13 @@ def api_message(exc: ApiException) -> str | None:
 
 
 @contextmanager
-def kubernetes_errors(target: str, hints: dict[int, str] | None = None):
+def kubernetes_errors(target: str, not_found_hint: str = ""):
     """Tell the agent why a Kubernetes request failed, and what to do next."""
     try:
         yield
     except ApiException as exc:
         if exc.status == 404:
-            message = f"Not found: {target}."
+            message = f"Not found: {target}. {not_found_hint}".rstrip()
         elif exc.status == 403:
             message = f"Access denied: {target}."
         else:
@@ -108,9 +108,8 @@ def kubernetes_errors(target: str, hints: dict[int, str] | None = None):
             if reason:
                 message += f" Kubernetes says: {reason.rstrip('.')}."
 
-        hint = (hints or {}).get(exc.status)
-        if hint:
-            message += f" {hint}"
+                if "previous terminated container" in reason:
+                    message += f" {NO_PREVIOUS_HINT}"
 
         raise ToolError(message) from exc
 
@@ -179,18 +178,23 @@ def get_pod_logs(
     pod_name: str,
     tail_lines: StrictInt = 200,
     previous: StrictBool = False,
+    container: str | None = None,
 ) -> str:
     """Retrieve logs from a Kubernetes pod. Each line starts with its UTC time.
 
     Long output keeps only the newest lines. To find specific text in a long
     log, use query_logs with contains. previous=true returns the run before
     the last restart, so use it only when the pod has restarts. Logs of a
-    deleted pod are only available through query_logs.
+    deleted pod are only available through query_logs. container is needed
+    only for pods with several containers; describe_pod lists them.
     """
 
     validate_namespace(namespace)
 
     validate_resource_name(pod_name, "pod name")
+
+    if container is not None:
+        validate_resource_name(container, "container name")
 
     if (
         isinstance(tail_lines, bool)
@@ -203,19 +207,16 @@ def get_pod_logs(
 
     from agent.tools import get_pod_logs as k8s_get_pod_logs
 
-    hints = {404: DELETED_POD_HINT}
-    if previous:
-        hints[400] = NO_PREVIOUS_HINT
-
     with kubernetes_errors(
         f"logs of pod '{pod_name}' in namespace '{namespace}'",
-        hints,
+        DELETED_POD_HINT,
     ):
         logs = k8s_get_pod_logs(
             namespace,
             pod_name,
             tail_lines=tail_lines,
             previous=previous,
+            container=container,
         )
 
     return limit_log_output(logs)
@@ -236,7 +237,7 @@ def describe_pod(namespace: str, pod_name: str) -> dict:
 
     with kubernetes_errors(
         f"pod '{pod_name}' in namespace '{namespace}'",
-        {404: DELETED_POD_HINT},
+        DELETED_POD_HINT,
     ):
         result = k8s_describe_pod(namespace, pod_name)
 
@@ -286,6 +287,37 @@ def get_deployment(namespace: str, deployment_name: str) -> dict:
         f"deployment '{deployment_name}' in namespace '{namespace}'"
     ):
         return k8s_get_deployment(namespace, deployment_name)
+
+
+
+
+@server.tool()
+def get_deployment_history(namespace: str, deployment_name: str) -> dict:
+    """Show what changed in a Deployment, newest revision first.
+
+    Use this to check whether a change caused an incident, and whether a
+    recovery came from another change. Kubernetes restarts containers, but it
+    never changes a Deployment's settings: a new revision means that a person
+    or a deployment tool changed it.
+
+    last_change says when, and with which program, the Deployment was last
+    changed. changes_from_previous lists each changed setting with its value
+    before and after. An empty list means the pods were only restarted, and
+    null means that no older revision is stored to compare with.
+    same_as_earlier_revision means the settings were returned to that earlier
+    revision. Changes inside ConfigMaps and Secrets are not shown.
+    """
+
+    validate_namespace(namespace)
+
+    validate_resource_name(deployment_name, "deployment name")
+
+    from agent.tools import get_deployment_history as k8s_get_deployment_history
+
+    with kubernetes_errors(
+        f"history of deployment '{deployment_name}' in namespace '{namespace}'"
+    ):
+        return k8s_get_deployment_history(namespace, deployment_name)
 
 
 

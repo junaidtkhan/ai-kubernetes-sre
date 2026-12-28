@@ -27,6 +27,13 @@ rules:
     verbs:
       - get
 
+  # ReplicaSets hold the earlier versions of a Deployment.
+  - apiGroups: ["apps"]
+    resources:
+      - replicasets
+    verbs:
+      - list
+
   - apiGroups: [""]
     resources:
       - pods/log

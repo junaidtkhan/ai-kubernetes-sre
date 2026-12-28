@@ -1,5 +1,8 @@
 import re
+
+from .history import get_revisions, summarize_history
 from .kubernetes_client import KubernetesClient
+from .redact import redact, redact_setting
 
 
 k8s = KubernetesClient()
@@ -66,6 +69,7 @@ def get_pod_logs(
     pod_name: str,
     tail_lines: int = 200,
     previous: bool = False,
+    container: str | None = None,
 ) -> str:
     """Return a container's recent logs, each line starting with its time.
 
@@ -77,6 +81,8 @@ def get_pod_logs(
         tail_lines=tail_lines,
         previous=previous,
         timestamps=True,
+        # The API rejects an empty container name, so leave it out if not given.
+        **({"container": container} if container else {}),
     )
 
     if isinstance(logs, bytes):
@@ -85,7 +91,18 @@ def get_pod_logs(
     elif isinstance(logs, str) and logs.startswith("b'") and logs.endswith("'"):
         logs = logs[2:-1].encode("utf-8").decode("unicode_escape")
 
-    return LOG_TIMESTAMP.sub(r"\1Z ", logs)
+    return redact(LOG_TIMESTAMP.sub(r"\1Z ", logs))
+
+def describe_termination(terminated) -> dict | None:
+    if terminated is None:
+        return None
+
+    return {
+        "reason": terminated.reason,
+        "exit_code": terminated.exit_code,
+        "finished_at": format_event_time(terminated.finished_at),
+    }
+
 
 def describe_pod(namespace: str, pod_name: str) -> dict:
     pod = k8s.core.read_namespaced_pod(
@@ -104,13 +121,7 @@ def describe_pod(namespace: str, pod_name: str) -> dict:
             "terminated": state.terminated is not None,
         }
 
-        terminated = None
-
-        if state.terminated:
-            terminated = {
-                "reason": state.terminated.reason,
-                "exit_code": state.terminated.exit_code,
-            }
+        last_state = container.last_state
 
         containers.append(
             {
@@ -118,7 +129,13 @@ def describe_pod(namespace: str, pod_name: str) -> dict:
                 "ready": container.ready,
                 "restart_count": container.restart_count,
                 "state": current_state,
-                "terminated": terminated,
+                # Such as CrashLoopBackOff or ImagePullBackOff.
+                "waiting_reason": state.waiting.reason if state.waiting else None,
+                "terminated": describe_termination(state.terminated),
+                # How the run before the last restart ended, such as OOMKilled.
+                "last_terminated": describe_termination(
+                    last_state.terminated if last_state else None
+                ),
             }
         )
 
@@ -201,6 +218,37 @@ def get_events(namespace: str) -> list[dict]:
 
     return summarize_events(events.items)
 
+def describe_variable(variable) -> dict:
+    """Return a variable with its value redacted, or where the value is from."""
+    result = {
+        "name": variable.name,
+        "value": redact_setting(variable.name, variable.value),
+    }
+    source = variable.value_from
+
+    # Without this, a value taken from a Secret would look like it is not set.
+    if source and source.secret_key_ref:
+        result["value_from"] = (
+            f"Secret {source.secret_key_ref.name}, key {source.secret_key_ref.key}"
+        )
+    elif source and source.config_map_key_ref:
+        result["value_from"] = (
+            f"ConfigMap {source.config_map_key_ref.name}, "
+            f"key {source.config_map_key_ref.key}"
+        )
+    elif source:
+        result["value_from"] = "pod field"
+
+    return result
+
+
+def describe_env_source(source) -> str:
+    if source.secret_ref:
+        return f"all keys of Secret {source.secret_ref.name}"
+
+    return f"all keys of ConfigMap {source.config_map_ref.name}"
+
+
 def get_deployment(namespace: str, deployment_name: str) -> dict:
     deployment = k8s.apps.read_namespaced_deployment(
         name=deployment_name,
@@ -210,31 +258,6 @@ def get_deployment(namespace: str, deployment_name: str) -> dict:
     containers = []
 
     for container in deployment.spec.template.spec.containers:
-        env = []
-
-        for variable in container.env or []:
-            value = variable.value
-
-            if value and any(
-                keyword in variable.name.lower()
-                for keyword in ["password", "secret", "token", "key"]
-            ):
-                value = "***"
-
-            elif value and variable.name == "DATABASE_URL":
-                value = re.sub(
-                    r"(://[^:]+:)[^@]+(@)",
-                    r"\1***\2",
-                    value,
-                )
-
-            env.append(
-                {
-                    "name": variable.name,
-                    "value": value,
-                }
-            )
-
         containers.append(
             {
                 "name": container.name,
@@ -243,7 +266,8 @@ def get_deployment(namespace: str, deployment_name: str) -> dict:
                     port.container_port
                     for port in (container.ports or [])
                 ],
-                "env": env,
+                "env": [describe_variable(variable) for variable in container.env or []],
+                "env_from": [describe_env_source(source) for source in container.env_from or []],
             }
         )
 
@@ -255,6 +279,15 @@ def get_deployment(namespace: str, deployment_name: str) -> dict:
         "available_replicas": deployment.status.available_replicas or 0,
         "containers": containers,
     }
+
+def get_deployment_history(namespace: str, deployment_name: str) -> dict:
+    deployment = k8s.apps.read_namespaced_deployment(
+        name=deployment_name,
+        namespace=namespace,
+    )
+
+    return summarize_history(deployment, get_revisions(k8s.apps, deployment))
+
 
 def get_services(namespace: str) -> list[dict]:
     services = k8s.core.list_namespaced_service(

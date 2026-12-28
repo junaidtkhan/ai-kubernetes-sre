@@ -1,9 +1,11 @@
 
+import argparse
 import os
 import json
 import sys
 import asyncio
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from openai import OpenAI
@@ -88,6 +90,8 @@ SYSTEM_PROMPT = (
     "- A Running pod is not necessarily a healthy application. Check readiness and container state.\n"
     "- Use query_metrics when timing or resource usage matters, such as when restarts began or whether memory approached its limit.\n"
     "- A Ready pod can still serve slow or failing requests. If no pod is unhealthy, check error_percent, latency_p95, and request_rate, then look for the reason in logs and deployment configuration.\n"
+    "- When a workload fails or has failed, use get_deployment_history to see what changed, and compare the time of the change with the first failure.\n"
+    "- Kubernetes restarts containers but never corrects configuration. If an incident ended because the settings changed, say that the Deployment was changed, not that Kubernetes repaired itself.\n"
     "- Missing metrics are not evidence of zero usage or of health. If metrics are unavailable, say so and continue with Kubernetes evidence.\n"
     "- Use query_logs to search log history across restarts and deleted pods. When a failure is over or its pod was replaced, first search the whole namespace without pod_name. If it is unavailable, use get_pod_logs.\n"
     "- Date an incident from the first_seen and last_seen times of Kubernetes events and the first and last times of log groups. The first metric point or the oldest log line shows only where the data starts, not when a problem started.\n"
@@ -95,6 +99,7 @@ SYSTEM_PROMPT = (
     "- Do not claim service unavailability or customer impact without evidence of an affected Service, endpoint, or dependent workload.\n"
     "- Do not recommend changing unrelated resources.\n"
     "- Keep remediation focused on the proven root cause.\n"
+    "- If an ongoing incident was caused by the latest revision of a Deployment, recommend rolling back to the previous revision and name both revisions. Do not recommend a rollback for an incident that is over.\n"
     "- Do not claim that an action was performed unless a tool result confirms it.\n"
     "- Never modify Kubernetes resources.\n"
 
@@ -175,11 +180,16 @@ async def ask_ai(question: str) -> str:
     return await investigate(question)
 
 
-async def investigate(question: str, record: dict | None = None) -> str:
+async def investigate(
+    question: str,
+    record: dict | None = None,
+    on_tool_call: Callable[[str, dict], None] | None = None,
+) -> str:
     """Run one investigation and return the final report.
 
     If record is given, it is filled with the conversation and the timing of
-    each model request, even when the investigation fails.
+    each model request, even when the investigation fails. on_tool_call is
+    called before each tool runs, to show progress.
     """
     if record is None:
         record = {}
@@ -256,6 +266,9 @@ async def investigate(question: str, record: dict | None = None) -> str:
                             "details": [f"Tool not allowed: {tool_name}"],
                         })
                     else:
+                        if on_tool_call:
+                            on_tool_call(tool_name, arguments)
+
                         result = await mcp.call_tool(
                             tool_name,
                             arguments,
@@ -279,13 +292,40 @@ async def investigate(question: str, record: dict | None = None) -> str:
         )
 
 
-if __name__ == "__main__":
-    answer = asyncio.run(
-        ask_ai(
-            "Investigate the current incident in the demo namespace. "
-            "Identify the root cause using available Kubernetes evidence. "
-            "Do not stop at recommending additional investigation."
-        )
-    )
+def show_tool_call(name: str, arguments: dict) -> None:
+    details = ", ".join(f"{key}={value}" for key, value in arguments.items())
+    print(f"  {name}({details})", file=sys.stderr, flush=True)
 
-    print(answer)
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="python -m agent.agent",
+        description="Investigate a Kubernetes namespace and write an incident report.",
+    )
+    parser.add_argument("question", nargs="?", help="what users or alerts reported")
+    parser.add_argument("-n", "--namespace", default="demo")
+    parser.add_argument(
+        "--transcript",
+        help="also save every tool call and result to this JSON file",
+    )
+    args = parser.parse_args()
+
+    question = (
+        f"{args.question or 'Check for problems.'} Investigate the "
+        f"{args.namespace} namespace and find out whether there is a current or "
+        "recent incident. If there is, identify the root cause using the "
+        "available evidence. If there is none, say so."
+    )
+    record = {"question": question}
+
+    print(f"Investigating {args.namespace}. This can take minutes.", file=sys.stderr)
+
+    try:
+        print(asyncio.run(investigate(question, record, show_tool_call)))
+    finally:
+        if args.transcript:
+            Path(args.transcript).write_text(json.dumps(record, indent=2))
+
+
+if __name__ == "__main__":
+    main()

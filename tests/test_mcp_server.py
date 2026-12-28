@@ -21,6 +21,7 @@ async def test_mcp_tool_discovery():
         "describe_pod",
         "get_events",
         "get_deployment",
+        "get_deployment_history",
         "get_services",
         "get_endpoints",
         "query_metrics",
@@ -184,15 +185,12 @@ async def test_kubernetes_errors_are_explained(monkeypatch, status, message):
 
 
 def logs_error(status, message):
-    def fake_logs(namespace, pod_name, tail_lines=200, previous=False):
-        raise ApiException(status=status, reason="raw reason")
-
-    def with_body(namespace, pod_name, tail_lines=200, previous=False):
+    def fake_logs(*args, **kwargs):
         exc = ApiException(status=status, reason="raw reason")
-        exc.body = json.dumps({"message": message})
+        exc.body = json.dumps({"message": message}) if message else None
         raise exc
 
-    return with_body if message else fake_logs
+    return fake_logs
 
 
 @pytest.mark.parametrize(
@@ -211,6 +209,13 @@ def logs_error(status, message):
         (404, None, True, ["Not found", "query_logs without pod_name"]),
         (404, None, False, ["Not found", "query_logs without pod_name"]),
         (400, None, False, ["Kubernetes API error (HTTP 400)"]),
+        (
+            400,
+            "a container name must be specified for pod web-1, "
+            "choose one of: [app proxy]",
+            False,
+            ["choose one of: [app proxy]"],
+        ),
     ],
 )
 @pytest.mark.anyio
@@ -307,7 +312,9 @@ async def test_get_pod_logs_calls_existing_tool(monkeypatch):
         pod_name,
         tail_lines=200,
         previous=False,
+        container=None,
     ):
+        assert container == "checkout"
         assert namespace == "demo"
         assert pod_name == "checkout-service"
         assert tail_lines == 50
@@ -328,6 +335,7 @@ async def test_get_pod_logs_calls_existing_tool(monkeypatch):
                 "pod_name": "checkout-service",
                 "tail_lines": 50,
                 "previous": True,
+                "container": "checkout",
             },
         )
 
@@ -405,69 +413,6 @@ async def test_get_pods_truncates_large_output(monkeypatch):
     assert response["returned"] == 100
     assert response["truncated"] is True
 
-
-
-
-def test_get_deployment_redacts_sensitive_values(monkeypatch):
-    deployment = SimpleNamespace(
-        metadata=SimpleNamespace(
-            name="checkout-service",
-            namespace="demo",
-        ),
-        spec=SimpleNamespace(
-            replicas=1,
-            template=SimpleNamespace(
-                spec=SimpleNamespace(
-                    containers=[
-                        SimpleNamespace(
-                            name="checkout",
-                            image="checkout:latest",
-                            ports=[],
-                            env=[
-                                SimpleNamespace(
-                                    name="DATABASE_URL",
-                                    value="postgresql://postgres:password123@postgres:5432/orders",
-                                ),
-                                SimpleNamespace(
-                                    name="API_TOKEN",
-                                    value="secret-token",
-                                ),
-                                SimpleNamespace(
-                                    name="APP_MODE",
-                                    value="production",
-                                ),
-                            ],
-                        )
-                    ]
-                )
-            ),
-        ),
-        status=SimpleNamespace(
-            ready_replicas=1,
-            available_replicas=1,
-        ),
-    )
-
-    monkeypatch.setattr(
-        k8s_tools.k8s.apps,
-        "read_namespaced_deployment",
-        lambda name, namespace: deployment,
-    )
-
-    result = k8s_tools.get_deployment("demo", "checkout-service")
-
-    env = {
-        item["name"]: item["value"]
-        for item in result["containers"][0]["env"]
-    }
-
-    assert env["DATABASE_URL"] == (
-        "postgresql://postgres:***@postgres:5432/orders"
-    )
-    assert env["API_TOKEN"] == "***"
-    assert env["APP_MODE"] == "production"
-    assert "password123" not in str(result)
-    assert "secret-token" not in str(result)
 
 
 

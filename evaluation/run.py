@@ -187,6 +187,18 @@ class PortForwards:
         raise RuntimeError("Prometheus or Loki did not become reachable")
 
 
+def delete_old_revisions() -> None:
+    """Remove earlier Deployment versions, which show previous incidents."""
+    replica_sets = json.loads(kubectl("-n", "demo", "get", "replicasets", "-o", "json"))
+    old = [
+        item["metadata"]["name"]
+        for item in replica_sets["items"]
+        if item["spec"]["replicas"] == 0
+    ]
+    if old:
+        kubectl("-n", "demo", "delete", "replicasets", *old)
+
+
 def reset_cluster(forwards: PortForwards) -> None:
     """Return to a healthy demo namespace with no events, metrics or logs."""
     kubectl("apply", "-f", str(ROOT / HEALTHY))
@@ -228,6 +240,7 @@ def reset_cluster(forwards: PortForwards) -> None:
     kubectl("-n", "logging", "delete", "pod", "-l", "app=fluent-bit", "--wait=true")
     wait_for_pods("logging", "app=fluent-bit")
 
+    delete_old_revisions()
     kubectl("-n", "demo", "delete", "events", "--all")
     forwards.start()
 
