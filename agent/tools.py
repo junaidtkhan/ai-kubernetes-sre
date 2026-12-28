@@ -53,26 +53,39 @@ def get_pods(namespace: str) -> list[dict]:
 
     return results
 
+# Kubernetes prefixes each line with a time in nanoseconds, such as
+# "2026-12-21T10:32:12.123456789Z". Seconds are enough and save space.
+LOG_TIMESTAMP = re.compile(
+    r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ",
+    re.M,
+)
+
+
 def get_pod_logs(
     namespace: str,
     pod_name: str,
     tail_lines: int = 200,
     previous: bool = False,
 ) -> str:
+    """Return a container's recent logs, each line starting with its time.
+
+    The times show whether lines are from an earlier incident or from now.
+    """
     logs = k8s.core.read_namespaced_pod_log(
         name=pod_name,
         namespace=namespace,
         tail_lines=tail_lines,
         previous=previous,
+        timestamps=True,
     )
 
     if isinstance(logs, bytes):
-        return logs.decode("utf-8")
+        logs = logs.decode("utf-8")
 
-    if isinstance(logs, str) and logs.startswith("b'") and logs.endswith("'"):
-        return logs[2:-1].encode("utf-8").decode("unicode_escape")
+    elif isinstance(logs, str) and logs.startswith("b'") and logs.endswith("'"):
+        logs = logs[2:-1].encode("utf-8").decode("unicode_escape")
 
-    return logs
+    return LOG_TIMESTAMP.sub(r"\1Z ", logs)
 
 def describe_pod(namespace: str, pod_name: str) -> dict:
     pod = k8s.core.read_namespaced_pod(

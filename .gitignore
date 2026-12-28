@@ -6,3 +6,5 @@ __pycache__/
 .env
 .env.*
 !.env.example
+# Evaluation output: full transcripts, kept local.
+evaluation/results/
