@@ -273,7 +273,7 @@ SRE Orchestrator
        └── Metrics Agent
 ```
 
-Multi-agent architecture should be added because it provides engineering value, not simply because it is possible.
+Multi-agent architecture should be added because it provides engineering value, not simply because it is possible. It was later built and measured, see ADR-026.
 
 ---
 
@@ -707,6 +707,35 @@ Before each Prometheus or Loki query, the MCP server asks Kubernetes whether the
 ### Consequences
 
 * Logs and metrics are unavailable to the agent when the Kubernetes API is down.
+
+---
+
+## ADR-026: Keep One Agent
+
+### Decision
+
+The project keeps a single agent. A version with separate Kubernetes, logs and metrics agents, and an orchestrator that writes the report, was built, measured and dropped.
+
+### Why
+
+Both versions investigated the same 11 incidents on the same cluster, in alternating order:
+
+| | Single agent | Four agents |
+| --- | --- | --- |
+| Right cause | 11 of 11 | 11 of 11 |
+| Median time | 3.4 minutes | 10.8 minutes |
+| Said that no metrics existed, although they did | 0 | 3 |
+| Said that a running incident was over | 0 | 1 |
+
+* Three times the metrics agent searched for the Deployment's name instead of the full pod name. It never lists the pods itself, it only reads about them in the other agents' summaries. It found nothing, and the report blamed missing monitoring.
+* The orchestrator cannot check a finding, because it never sees the evidence.
+* All evidence of one incident fits into one conversation, so splitting it solves no problem here.
+
+### Consequences
+
+* The comparison was planned for 20 incidents and stopped after 11. With every cause found by the single agent, the other version could no longer be clearly better.
+* `query_metrics` and `query_logs` now say when a pod name may be wrong, instead of only returning nothing. That could have prevented three of the four wrong statements, but not the extra time.
+* The question is worth asking again if the evidence no longer fits into one conversation, or with a larger model.
 
 ---
 

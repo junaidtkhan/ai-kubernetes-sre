@@ -315,11 +315,13 @@ Tasks:
 
 # M5 — Multi-Agent SRE Orchestration
 
-**Status: In progress**
+**Status: Complete. Measured, and not adopted**
 
 * [x] Build a version with separate agents for Kubernetes, logs and metrics, and an orchestrator
-* [ ] Compare it with the single agent on the same incidents
-* [ ] Keep it only if it is clearly better
+* [x] Compare it with the single agent on the same incidents
+* [x] Decide: both found every cause, but four agents were three times slower and reported less accurately
+
+See [ADR-026](decisions.md#adr-026-keep-one-agent).
 
 ---
 
@@ -375,6 +377,6 @@ Restarting, scaling and applying other changes were left out, because none of th
 | M2 | AI SRE Investigation Agent | Complete |
 | M3 | MCP Tool Server | Complete |
 | M4 | Open Source Metrics + Logs | Complete |
-| M5 | Multi-Agent Orchestration | In progress |
+| M5 | Multi-Agent Orchestration | Complete: measured, not adopted |
 | M6 | Human Approval + Controlled Remediation | Complete |
 | M7 | Documentation + Demo + Portfolio | Complete |
