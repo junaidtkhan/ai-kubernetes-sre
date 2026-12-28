@@ -116,6 +116,13 @@ def kubernetes_errors(target: str, not_found_hint: str = ""):
 
 
 
+# Without this, a Deployment's name used as a pod name looks like missing data.
+UNKNOWN_POD_HINT = (
+    "Nothing was recorded for a pod with exactly this name. Use a full pod "
+    "name from get_pods, or leave pod_name out to search every pod."
+)
+
+
 def require_access(namespace: str, *permission: str) -> None:
     """Apply the agent's Kubernetes permissions to Prometheus and Loki.
 
@@ -424,6 +431,9 @@ def query_metrics(
     except QueryError as exc:
         raise ToolError(str(exc)) from exc
 
+    if pod_name is not None and not result["series"]:
+        result["hint"] = UNKNOWN_POD_HINT
+
     result["series"] = limit_list_output(
         result["series"],
         limit=MAX_METRIC_SERIES,
@@ -499,6 +509,9 @@ def query_logs(
         raise ToolError(str(exc)) from exc
 
     groups = result["groups"]
+
+    if pod_name is not None and contains is None and not groups:
+        result["hint"] = UNKNOWN_POD_HINT
 
     def output_size() -> int:
         return sum(len(json.dumps(group)) for group in groups)

@@ -479,3 +479,26 @@ async def test_other_namespaces_cannot_be_read_through_loki_or_prometheus(
     assert result.is_error
     assert "Access denied" in result.content[0].text
     assert asked == [permission]
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "hinted"),
+    [
+        ("query_metrics", {"metric": "restarts", "pod_name": "web"}, True),
+        ("query_metrics", {"metric": "restarts"}, False),
+        ("query_logs", {"pod_name": "web"}, True),
+        # With a filter, no result can simply mean that nothing matched.
+        ("query_logs", {"pod_name": "web", "contains": "error"}, False),
+        ("query_logs", {}, False),
+    ],
+)
+@pytest.mark.anyio
+async def test_says_that_the_pod_name_may_be_wrong(monkeypatch, tool, arguments, hinted):
+    monkeypatch.setattr("agent.metrics.get_query_result", lambda *args: [])
+    monkeypatch.setattr("agent.logs.get_query_result", lambda *args: [])
+
+    async with Client(server) as client:
+        result = await client.call_tool(tool, {"namespace": "demo", **arguments})
+
+    assert not result.is_error
+    assert ("hint" in json.loads(result.content[0].text)) is hinted
