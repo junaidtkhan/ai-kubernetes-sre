@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Kubernetes SRE Agent</title>
+<meta name="description" content="Replay a real Kubernetes incident and watch a local AI agent find the cause with read-only tools. Then install it on your own cluster.">
+<meta property="og:title" content="AI Kubernetes SRE Agent">
+<meta property="og:description" content="Replay a real Kubernetes incident and watch a local AI agent find the cause with read-only tools.">
+<meta property="og:type" content="website">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script src="replay.js" defer></script>
+</head>
+<body>
+
+<header class="bar">
+  <a class="name" href="#top">AI Kubernetes SRE Agent</a>
+  <nav aria-label="Page">
+    <a href="#incident">Incident</a>
+    <a href="#how">How it works</a>
+    <a href="#accuracy">Accuracy</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/junaidtkhan/ai-kubernetes-sre">GitHub</a>
+  </nav>
+</header>
+
+<main id="top">
+
+<section class="intro">
+  <h1>Break a service. Watch an AI agent find out why.</h1>
+  <p>The agent reads pods, logs, metrics and past changes, then writes an incident report. It cannot change anything: a fix needs your approval. It runs on a laptop with an open model, so no data leaves the machine.</p>
+</section>
+
+<section id="incident" aria-labelledby="incident-title">
+  <div class="section-head">
+    <h2 id="incident-title">A real incident</h2>
+    <p>This is a recording of a real run, not a simulation. The pods, logs, tool results and report are what the cluster and the model produced. <span id="recorded"></span></p>
+  </div>
+
+  <div class="picker" role="radiogroup" aria-label="Choose an incident">
+    <button type="button" role="radio" aria-checked="true" data-incident="crash_loop">
+      <strong>The service crashes</strong>
+      <span>A bad database address was deployed.</span>
+    </button>
+    <button type="button" role="radio" aria-checked="false" data-incident="failing_requests">
+      <strong>Every pod is healthy, but checkout fails</strong>
+      <span>Harder: Kubernetes shows no problem.</span>
+    </button>
+  </div>
+
+  <div class="recorder" id="recorder">
+    <div class="strip">
+      <div class="strip-head">
+        <span class="strip-title">Failed checkout requests, per 10 seconds</span>
+        <span class="phase" id="phase" role="status">Healthy</span>
+      </div>
+      <svg id="chart" viewBox="0 0 1000 150" preserveAspectRatio="none" aria-hidden="true"></svg>
+      <div class="marks" id="marks" aria-hidden="true"></div>
+      <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the recording">
+      <div class="controls">
+        <button type="button" class="primary" id="play">Break the service</button>
+        <button type="button" id="restart">Start again</button>
+        <label>Speed
+          <select id="speed">
+            <option value="1">Real time</option>
+            <option value="5">5×</option>
+            <option value="10" selected>10×</option>
+            <option value="30">30×</option>
+          </select>
+        </label>
+        <span class="clock" id="clock"></span>
+      </div>
+    </div>
+
+    <div class="panels">
+      <section class="panel" aria-labelledby="cluster-title">
+        <h3 id="cluster-title">The cluster</h3>
+        <div class="scroll">
+          <table id="pods">
+            <thead><tr><th>Pod</th><th>Ready</th><th>Status</th><th>Restarts</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <h4>Latest logs</h4>
+        <ol class="logs" id="logs"></ol>
+        <div id="change" class="change" hidden></div>
+      </section>
+
+      <section class="panel" aria-labelledby="agent-title">
+        <h3 id="agent-title">The agent</h3>
+        <p class="agent-state" id="agent-state"></p>
+        <ol class="steps" id="steps"></ol>
+      </section>
+    </div>
+
+    <div class="after" id="after" hidden>
+      <section class="report" aria-labelledby="report-title">
+        <h3 id="report-title">The agent’s report <span>unedited</span></h3>
+        <div id="report"></div>
+        <p class="checked" id="checked"></p>
+      </section>
+      <section class="approval" aria-labelledby="approval-title">
+        <div>
+        <h3 id="approval-title">Your decision</h3>
+        <p>The agent stops here. A separate program shows the exact change and waits for a person.</p>
+        <pre class="terminal" id="terminal" tabindex="0"></pre>
+        <form id="approve" autocomplete="off">
+          <label for="answer">Type <code>checkout-service</code> to approve, or press Enter to cancel</label>
+          <div><input id="answer" type="text" spellcheck="false" autocapitalize="off"><button type="submit" class="primary">Answer</button></div>
+          <p id="answer-note" role="status"></p>
+        </form>
+        </div>
+      </section>
+    </div>
+  </div>
+  <noscript><p>The replay needs JavaScript. You can read the same incident in the <a href="https://github.com/junaidtkhan/ai-kubernetes-sre#readme">README</a>.</p></noscript>
+</section>
+
+<section id="how" aria-labelledby="how-title">
+  <div class="section-head">
+    <h2 id="how-title">How it works</h2>
+    <p>There are two paths to the cluster. The model can only use the first one.</p>
+  </div>
+
+  <div class="paths">
+    <div class="path">
+      <h3>Investigate <span>automatic, read-only</span></h3>
+      <ol>
+        <li><strong>Model</strong> picks the next tool and writes the report. It runs locally in Ollama.</li>
+        <li><strong>Agent</strong> passes requests on. It stops after ten rounds.</li>
+        <li><strong>MCP server</strong> offers ten fixed tools, checks every input, limits every output and hides passwords.</li>
+        <li><strong>Read-only account</strong> lets Kubernetes refuse anything but reading, in one namespace.</li>
+      </ol>
+      <p class="target">Kubernetes, Prometheus, Loki</p>
+    </div>
+    <div class="path human">
+      <h3>Fix <span>only with approval</span></h3>
+      <ol>
+        <li><strong>You</strong> read the report and decide.</li>
+        <li><strong>Rollback command</strong> shows the exact change and waits for you to type the name. No model runs here.</li>
+        <li><strong>Your own account</strong> makes the change, so Kubernetes checks your permissions and records your name.</li>
+        <li><strong>Check</strong> confirms that the pods stay up, and writes an audit log.</li>
+      </ol>
+      <p class="target">One Deployment, one earlier version</p>
+    </div>
+  </div>
+
+  <h3 class="sub">What makes the evidence useful</h3>
+  <div class="ideas">
+    <p><strong>It asks what changed.</strong> Most incidents follow a change. The agent compares a Deployment’s versions and sees which setting was different before the failure.</p>
+    <p><strong>It groups repeated logs.</strong> 180 copies of the same error become one line with a count, so they cannot hide the one line that explains the failure.</p>
+    <p><strong>It remembers deleted pods.</strong> Kubernetes forgets the logs of a replaced pod. Loki keeps them, so the agent can explain an incident that is already over.</p>
+    <p><strong>It says what it does not know.</strong> Each result states when its data starts. Missing data is reported as missing, not as healthy.</p>
+  </div>
+
+  <details class="tools">
+    <summary>The ten tools</summary>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>Tool</th><th>What the agent learns</th></tr></thead>
+      <tbody>
+        <tr><td><code>get_pods</code></td><td>Which pods exist, and whether they are ready</td></tr>
+        <tr><td><code>describe_pod</code></td><td>Why a container waits, and how its last run ended</td></tr>
+        <tr><td><code>get_events</code></td><td>What Kubernetes warned about, and when</td></tr>
+        <tr><td><code>get_pod_logs</code></td><td>Current or previous logs of one pod</td></tr>
+        <tr><td><code>get_deployment</code></td><td>Settings of a Deployment, with passwords hidden</td></tr>
+        <tr><td><code>get_deployment_history</code></td><td>Which settings changed between versions</td></tr>
+        <tr><td><code>get_services</code></td><td>Addresses that workloads can use</td></tr>
+        <tr><td><code>get_endpoints</code></td><td>Which pods receive traffic</td></tr>
+        <tr><td><code>query_metrics</code></td><td>Errors, latency, traffic, restarts, CPU and memory over time</td></tr>
+        <tr><td><code>query_logs</code></td><td>Log history, including deleted pods</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </details>
+</section>
+
+<section id="accuracy" aria-labelledby="accuracy-title">
+  <div class="section-head">
+    <h2 id="accuracy-title">How often is it right?</h2>
+    <p>Two good recordings prove little. So the same four situations were run ten times each, always with the same question, and every report was compared with the known cause.</p>
+  </div>
+
+  <div class="scroll">
+  <table class="results">
+    <thead><tr><th>Situation</th><th>Right cause</th></tr></thead>
+    <tbody>
+      <tr><td>The service crashes</td><td>10 of 10</td></tr>
+      <tr><td>Pods are healthy, but requests fail</td><td>8 of 10</td></tr>
+      <tr><td>The incident is already over</td><td>4 of 10</td></tr>
+      <tr><td>Nothing is wrong</td><td>10 of 10</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="notes">
+    <p>These numbers are from an earlier version, before the agent could see what changed. The current version is being measured.</p>
+    <p>Details are weaker than causes. About one in five supporting statements in those reports was not backed by the evidence. Treat a report as a strong first lead, and check it before you act.</p>
+    <p>The model has 4 billion parameters and runs on a laptop with 16 GB of memory. An investigation takes three to six minutes.</p>
+  </div>
+</section>
+
+<section id="install" aria-labelledby="install-title">
+  <div class="section-head">
+    <h2 id="install-title">Install</h2>
+    <p>Start with the demo. It creates its own local cluster and never touches another one.</p>
+  </div>
+
+  <h3 class="sub">Try the demo</h3>
+  <p>You need Docker, <a href="https://kind.sigs.k8s.io/docs/user/quick-start/#installation">kind</a>, <a href="https://kubernetes.io/docs/tasks/tools/">kubectl</a>, <a href="https://ollama.com/download">Ollama</a> and Python 3.11 or later. 16 GB of memory is recommended.</p>
+  <ol class="install">
+    <li>
+      <p>Get the code and its dependencies.</p>
+      <pre><code>git clone https://github.com/junaidtkhan/ai-kubernetes-sre.git
+cd ai-kubernetes-sre
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt</code></pre>
+    </li>
+    <li>
+      <p>Create the model. The download is about 4 GB, and Ollama must be running.</p>
+      <pre><code>ollama pull qwen3.5:4b
+ollama create sre-agent -f ollama/Modelfile</code></pre>
+    </li>
+    <li>
+      <p>Start the cluster, the demo shop, Prometheus and Loki. This also creates the agent’s read-only account.</p>
+      <pre><code>./scripts/demo.sh up</code></pre>
+    </li>
+    <li>
+      <p>In a second terminal, connect to Prometheus and Loki. Leave it running.</p>
+      <pre><code>./scripts/demo.sh ports</code></pre>
+    </li>
+    <li>
+      <p>Break the service, wait a minute, and investigate.</p>
+      <pre><code>kubectl apply -f kubernetes/broken-checkout.yaml
+python -m agent.agent "Users report that checkout fails."</code></pre>
+    </li>
+    <li>
+      <p>Approve the rollback. Delete the cluster when you are done.</p>
+      <pre><code>python -m agent.remediate checkout-service
+./scripts/demo.sh down</code></pre>
+    </li>
+  </ol>
+
+  <h3 class="sub">Use it on your own cluster</h3>
+  <p>Start with a development cluster. Complete steps 1 and 2 above first.</p>
+  <ol class="install">
+    <li>
+      <p>Give the agent read-only access to one namespace. The script uses your current context, checks that the account cannot write or read Secrets, and creates <code>.env</code>. Run it again each day to renew the token.</p>
+      <pre><code>./scripts/agent-access.sh my-namespace</code></pre>
+    </li>
+    <li>
+      <p>Connect your Prometheus and Loki, if you have them. Set their addresses in <code>.env</code>. Without them, the agent uses the Kubernetes tools only.</p>
+      <pre><code>PROMETHEUS_URL=http://localhost:9090
+LOKI_URL=http://localhost:3100</code></pre>
+    </li>
+    <li>
+      <p>Describe the problem in your own words.</p>
+      <pre><code>python -m agent.agent -n my-namespace "Payments are slow since 10:00."</code></pre>
+    </li>
+  </ol>
+
+  <div class="needs">
+    <h4>What it expects</h4>
+    <ul>
+      <li>Loki streams need the labels <code>namespace</code>, <code>pod</code> and <code>container</code>.</li>
+      <li>CPU, memory and restarts come from the usual cAdvisor and kube-state-metrics series.</li>
+      <li>Error rate and latency need <code>http_requests_total</code> with a <code>status</code> label, and <code>http_request_duration_seconds</code>.</li>
+      <li>Only Deployments have change history. StatefulSets, DaemonSets, ConfigMaps and Secrets do not.</li>
+    </ul>
+    <h4>Before you use it at work</h4>
+    <ul>
+      <li>Logs can contain personal data. Passwords in URLs and settings are hidden, but nothing can find every secret in a log line.</li>
+      <li>Keep the model local, or check where <code>LLM_BASE_URL</code> sends your data.</li>
+      <li>Check the report before you act on it. Read <a href="https://github.com/junaidtkhan/ai-kubernetes-sre/blob/develop/docs/security.md">the threat model</a> for what the limits do and do not cover.</li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <p>Read the <a href="https://github.com/junaidtkhan/ai-kubernetes-sre">code</a>, the <a href="https://github.com/junaidtkhan/ai-kubernetes-sre/blob/develop/docs/architecture.md">architecture</a> and the <a href="https://github.com/junaidtkhan/ai-kubernetes-sre/blob/develop/docs/decisions.md">decisions</a>. The incidents were recorded with <a href="https://github.com/junaidtkhan/ai-kubernetes-sre/blob/develop/website/record.py">record.py</a>; run it to make your own.</p>
+</footer>
+
+</body>
+</html>
