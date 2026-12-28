@@ -75,26 +75,31 @@ def crash_incident():
     kubectl("-n", "demo", "rollout", "status", "deployment/checkout-service")
 
 
-def failing_pod() -> str:
-    """Wait for the new pod to crash at least once."""
+def wait_for_the_cause_in_the_logs() -> None:
+    """Wait until the logs of a crashed run show the wrong hostname."""
     deadline = time.monotonic() + 120
 
     while time.monotonic() < deadline:
         for pod in tools.get_pods("demo"):
-            if pod["deployment"] == "checkout-service" and pod["restarts"]:
-                return pod["name"]
+            if pod["deployment"] != "checkout-service" or not pod["restarts"]:
+                continue
+            try:
+                logs = tools.get_pod_logs("demo", pod["name"], previous=True)
+            except ApiException:
+                continue  # The pod was replaced in the meantime.
+            if "wrong-host" in logs:
+                return
         time.sleep(2)
 
-    pytest.fail("The broken checkout service did not crash")
+    pytest.fail("No crashed checkout pod logged the wrong hostname")
 
 
 def test_incident_is_visible_and_an_approved_rollback_ends_it(
     crash_incident, monkeypatch, tmp_path
 ):
-    pod = failing_pod()
+    wait_for_the_cause_in_the_logs()
 
-    # The agent's tools show the cause.
-    assert "wrong-host" in tools.get_pod_logs("demo", pod, previous=True)
+    # The history shows the change that caused it.
     [latest, *_] = tools.get_deployment_history("demo", "checkout-service")["revisions"]
     [change] = latest["changes_from_previous"]
     assert change["field"] == "containers.checkout.env.DATABASE_URL"

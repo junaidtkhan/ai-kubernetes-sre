@@ -26,10 +26,13 @@ up() {
   kind load docker-image checkout-service:1.0 --name "$cluster"
 
   kube apply -f kubernetes/namespace.yaml
-  kube apply -f kubernetes/postgres.yaml -f kubernetes/checkout.yaml \
-    -f kubernetes/monitoring.yaml -f kubernetes/logging.yaml
+  # The database first, so that the healthy service does not start with a crash.
+  kube apply -f kubernetes/postgres.yaml
+  kube -n demo rollout status deployment/postgres --timeout=300s
+  kube apply -f kubernetes/checkout.yaml -f kubernetes/monitoring.yaml \
+    -f kubernetes/logging.yaml
 
-  for workload in demo/deployment/postgres demo/deployment/checkout-service \
+  for workload in demo/deployment/checkout-service \
     demo/deployment/checkout-traffic monitoring/deployment/kube-state-metrics \
     monitoring/deployment/prometheus logging/deployment/loki \
     logging/daemonset/fluent-bit; do

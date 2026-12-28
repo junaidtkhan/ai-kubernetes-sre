@@ -25,6 +25,11 @@ spec:
               value: password
             - name: POSTGRES_DB
               value: orders
+          # During setup, Postgres first accepts only local socket connections.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "orders"]
+            periodSeconds: 2
           resources:
             requests:
               cpu: "100m"
