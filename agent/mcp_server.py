@@ -116,6 +116,24 @@ def kubernetes_errors(target: str, not_found_hint: str = ""):
 
 
 
+def require_access(namespace: str, *permission: str) -> None:
+    """Apply the agent's Kubernetes permissions to Prometheus and Loki.
+
+    They may hold data from every namespace and do not check who asks.
+    """
+    from agent.tools import may_read
+
+    with kubernetes_errors(f"permissions in namespace '{namespace}'"):
+        allowed = may_read(namespace, *permission)
+
+    if not allowed:
+        raise ToolError(
+            f"Access denied: the agent may not read namespace '{namespace}'."
+        )
+
+
+
+
 def validate_namespace(namespace: str) -> None:
     if (
         not isinstance(namespace, str)
@@ -391,6 +409,8 @@ def query_metrics(
 
     validate_minutes(minutes)
 
+    require_access(namespace, "list", "pods")
+
     from agent import metrics
     from agent.query_api import QueryError
 
@@ -462,6 +482,8 @@ def query_logs(
         raise ToolError(
             f"Invalid limit: must be an integer between 1 and {MAX_LOG_LINES}."
         )
+
+    require_access(namespace, "get", "pods", "log")
 
     from agent.query_api import QueryError
 

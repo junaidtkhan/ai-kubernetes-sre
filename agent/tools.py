@@ -1,4 +1,7 @@
 import re
+from functools import lru_cache
+
+from kubernetes import client
 
 from .history import get_revisions, summarize_history
 from .kubernetes_client import KubernetesClient
@@ -6,6 +9,23 @@ from .redact import redact, redact_setting
 
 
 k8s = KubernetesClient()
+
+
+@lru_cache
+def may_read(namespace: str, verb: str, resource: str, subresource: str = "") -> bool:
+    """Ask Kubernetes whether the agent's account has a permission."""
+    review = client.AuthorizationV1Api(k8s.api).create_self_subject_access_review({
+        "spec": {
+            "resourceAttributes": {
+                "namespace": namespace,
+                "verb": verb,
+                "resource": resource,
+                "subresource": subresource,
+            }
+        }
+    })
+
+    return review.status.allowed
 
 
 def get_deployment_name(pod) -> str | None:

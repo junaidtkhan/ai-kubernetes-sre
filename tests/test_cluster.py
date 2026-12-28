@@ -59,6 +59,12 @@ def test_the_agent_cannot_read_other_namespaces(namespace):
     assert error.value.status == 403
 
 
+def test_loki_and_prometheus_follow_the_agents_permissions():
+    for permission in [("get", "pods", "log"), ("list", "pods")]:
+        assert tools.may_read("demo", *permission)
+        assert not tools.may_read("kube-system", *permission)
+
+
 @pytest.fixture
 def crash_incident():
     kubectl("apply", "-f", str(MANIFESTS / "checkout.yaml"))

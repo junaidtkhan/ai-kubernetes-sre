@@ -449,3 +449,33 @@ async def test_describe_pod_truncates_events(monkeypatch):
     assert response["events"]["total"] == 75
     assert response["events"]["returned"] == 50
     assert response["events"]["truncated"] is True
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "permission"),
+    [
+        ("query_logs", {}, ("payments", "get", "pods", "log")),
+        ("query_metrics", {"metric": "restarts"}, ("payments", "list", "pods")),
+    ],
+)
+@pytest.mark.anyio
+async def test_other_namespaces_cannot_be_read_through_loki_or_prometheus(
+    monkeypatch, tool, arguments, permission
+):
+    asked = []
+
+    def deny(*permission):
+        asked.append(permission)
+        return False
+
+    monkeypatch.setattr(k8s_tools, "may_read", deny)
+    monkeypatch.setattr(
+        "requests.get", lambda *args, **kwargs: pytest.fail("The query was sent")
+    )
+
+    async with Client(server) as client:
+        result = await client.call_tool(tool, {"namespace": "payments", **arguments})
+
+    assert result.is_error
+    assert "Access denied" in result.content[0].text
+    assert asked == [permission]
