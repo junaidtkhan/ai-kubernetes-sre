@@ -1,0 +1,33 @@
+name: Test
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          # The oldest version the README supports.
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Unit tests
+        run: pytest -q -m "not cluster"
+      - name: Start the demo with the documented script
+        run: ./scripts/demo.sh up
+      - name: Permissions, a real incident, and a real rollback
+        run: pytest -q -m cluster
+      - name: Show the cluster if something failed
+        if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl get events -n demo --sort-by=.lastTimestamp
