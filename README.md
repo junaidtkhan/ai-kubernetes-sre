@@ -108,20 +108,23 @@ The tools also work without this agent. Any MCP client can start the server with
 
 ## Accuracy
 
-Four situations were run ten times each with the same question, and every report was compared with the known cause:
+Four situations were set up repeatedly with the same question, and every report was compared with what really happened. The table shows how often the cause was right:
 
-| Situation | Right cause |
-|---|---|
-| The service crashes | 10 of 10 |
-| Pods are healthy, but requests fail | 8 of 10 |
-| The incident is already over | 4 of 10 |
-| Nothing is wrong | 10 of 10 |
+| Situation | First version | Now |
+|---|---|---|
+| The service crashes | 10 of 10 | 5 of 5 |
+| Pods are healthy, but requests fail | 8 of 10 | 5 of 5 |
+| The incident is already over | 4 of 10 | 5 of 5 |
+| Nothing is wrong | 10 of 10 | 5 of 5 |
 
-These numbers are from an earlier version, before the agent could see what changed. The current version is being measured.
+- Five runs each are few, and these are the same four situations that the agent was improved on. Other kinds of incident have not been measured.
+- "The incident is already over" was run twice. The first time, one of five reports took the fix for the cause. That came from a bug in the history tool, which is fixed.
+- About half of the reports contain a wrong detail. Most often it is a time, or a claim that Kubernetes undid a change by itself. Check a report before you act on it.
+- A team of four agents was three times slower and made more serious mistakes, so the project [keeps one](docs/decisions.md#adr-026-keep-one-agent).
 
-Details are weaker than causes. About one in five supporting statements in those reports was not backed by the evidence. Treat a report as a strong first lead, and check it before you act.
+The model has 4 billion parameters and runs on a laptop with 16 GB of memory. An investigation takes three to five minutes.
 
-The model has 4 billion parameters and runs on a laptop with 16 GB of memory. An investigation takes three to six minutes.
+To measure it yourself, stop `demo.sh ports` and run `python -m evaluation.run --rounds 5 --out evaluation/results/mine`. It resets the demo cluster before each investigation, so allow about 11 minutes for each.
 
 ## Safety
 

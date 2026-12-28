@@ -182,25 +182,26 @@
 <section id="accuracy" aria-labelledby="accuracy-title">
   <div class="section-head">
     <h2 id="accuracy-title">How often is it right?</h2>
-    <p>Two good recordings prove little. So the same four situations were run ten times each, always with the same question, and every report was compared with the known cause.</p>
+    <p>Two good recordings prove little. So four situations were set up again and again, always with the same question, and every report was compared with what really happened.</p>
   </div>
 
   <div class="scroll">
   <table class="results">
-    <thead><tr><th>Situation</th><th>Right cause</th></tr></thead>
+    <thead><tr><th>Situation</th><th>First version</th><th>Now</th></tr></thead>
     <tbody>
-      <tr><td>The service crashes</td><td>10 of 10</td></tr>
-      <tr><td>Pods are healthy, but requests fail</td><td>8 of 10</td></tr>
-      <tr><td>The incident is already over</td><td>4 of 10</td></tr>
-      <tr><td>Nothing is wrong</td><td>10 of 10</td></tr>
+      <tr><td>The service crashes</td><td>10 of 10</td><td>5 of 5</td></tr>
+      <tr><td>Pods are healthy, but requests fail</td><td>8 of 10</td><td>5 of 5</td></tr>
+      <tr><td>The incident is already over</td><td>4 of 10</td><td>5 of 5</td></tr>
+      <tr><td>Nothing is wrong</td><td>10 of 10</td><td>5 of 5</td></tr>
     </tbody>
   </table>
   </div>
 
   <div class="notes">
-    <p>These numbers are from an earlier version, before the agent could see what changed. The current version is being measured.</p>
-    <p>Details are weaker than causes. About one in five supporting statements in those reports was not backed by the evidence. Treat a report as a strong first lead, and check it before you act.</p>
-    <p>The model has 4 billion parameters and runs on a laptop with 16 GB of memory. An investigation takes three to six minutes.</p>
+    <p><strong>What this does not show.</strong> Five runs each are few, and these are the same four situations that the agent was improved on. Other kinds of incident have not been measured.</p>
+    <p><strong>What still goes wrong.</strong> The cause was right every time, but about half of the reports contain a wrong detail. Most often it is a time, or a claim that Kubernetes undid a change by itself. Check a report before you act on it.</p>
+    <p><strong>What did not help.</strong> A team of four agents was three times slower and made more serious mistakes, so <a href="https://github.com/junaidtkhan/ai-kubernetes-sre/blob/develop/docs/decisions.md#adr-026-keep-one-agent">the project keeps one</a>.</p>
+    <p>The model has 4 billion parameters and runs on a laptop with 16 GB of memory. An investigation takes three to five minutes.</p>
   </div>
 </section>
 

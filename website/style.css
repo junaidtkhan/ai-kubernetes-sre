@@ -192,7 +192,7 @@ pre { margin: 0; padding: 0.9rem 1rem; overflow: auto; background: var(--paper);
 /* Accuracy */
 .results { max-width: 44rem; }
 .results td, .results th { font-variant-numeric: tabular-nums; }
-.results td:not(:first-child) { font-weight: 600; }
+.results td:not(:first-child) { font-weight: 600; white-space: nowrap; }
 .notes { margin-top: 1.5rem; display: grid; gap: 0.75rem; }
 
 /* Install */
