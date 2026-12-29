@@ -151,3 +151,7 @@ The cluster tests check the agent's permissions, cause a real incident, and roll
 - [Decisions](docs/decisions.md): why it is built this way, including what was tried and dropped
 - [Milestones](docs/milestones.md): how the project grew
 - [Threat model](docs/security.md)
+
+## License
+
+[MIT](LICENSE)
