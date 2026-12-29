@@ -132,7 +132,8 @@ summary { cursor: pointer; }
 .buttons button:hover:not(:disabled) { border-color: var(--moon); }
 button.primary { background: var(--lamp); border-color: var(--lamp); color: var(--ink); font-weight: 700; }
 button.primary:hover:not(:disabled) { background: #ffd08d; }
-button.primary:disabled { background: transparent; color: var(--lamp); }
+[data-view="replay"] button.primary:disabled { background: transparent; color: var(--lamp); }
+[data-view="intro"] button.primary:disabled { opacity: 0.6; }
 [data-view="intro"] #restart { display: none; }
 [data-view="intro"] #play { padding: 0.8rem 1.6rem; font-size: 1.0625rem; }
 .track { position: relative; height: 3.6rem; }

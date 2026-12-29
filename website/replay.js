@@ -359,13 +359,18 @@ function revisions() {
 }
 
 const loaded = {};
+let wanted;
 async function load(name) {
+  wanted = name;
   playing = false;
-  loaded[name] ??= await (await fetch(`data/${name}.json`)).json();
-  recording = loaded[name];
   for (const button of document.querySelectorAll("[data-incident]")) {
     button.setAttribute("aria-checked", button.dataset.incident === name);
   }
+  $("play").disabled = $("seek").disabled = true; // until its recording is here
+  loaded[name] ??= await (await fetch(`data/${name}.json`)).json();
+  if (wanted !== name) return; // another incident was chosen meanwhile
+  recording = loaded[name];
+  $("seek").disabled = false;
   const date = new Date(recording.recorded_at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
   $("recorded").textContent = `Recorded on ${date} with ${recording.model}.`;
   $("report").innerHTML = renderMarkdown(recording.investigation.report);
@@ -412,7 +417,7 @@ $("approve").addEventListener("submit", (event) => {
   play();
 });
 for (const button of document.querySelectorAll("[data-incident]")) {
-  button.addEventListener("click", () => load(button.dataset.incident));
+  button.addEventListener("click", () => choose(button.dataset.incident));
 }
 
 for (const block of document.querySelectorAll(".install pre")) {
@@ -430,10 +435,14 @@ for (const block of document.querySelectorAll(".install pre")) {
   box.append(block, button);
 }
 
-load("crash_loop").catch(() => {
-  $("incident").dataset.view = "replay";
-  $("caption").textContent = "The recording could not be loaded. Reload the page to try again.";
-});
+function choose(name) {
+  load(name).catch(() => {
+    $("incident").dataset.view = "replay";
+    $("phase").textContent = "Nothing to replay";
+    $("caption").textContent = "The recording could not be loaded. Reload the page to try again.";
+  });
+}
+choose("crash_loop");
 
 // The page also works without the 3D scene, for example when WebGL is turned off.
 async function startScene() {
