@@ -1,18 +1,21 @@
-// Replays a recording made by record.py. Everything shown is derived from the
-// recorded pods, logs, tool results and report at the cursor's time.
+// Replays a recording made by record.py. Everything shown, including the state of
+// the 3D scene, is derived from the recorded pods, logs, tool results and report
+// at the cursor's time.
 
 const $ = (id) => document.getElementById(id);
 const BUCKET = 10; // seconds
+const CRANE_SECONDS = 6; // about as long as Kubernetes needed to replace the pod
 const DEPLOYMENT = "checkout-service";
 const EVIDENCE = /wrong-host|DATABASE_TIMEOUT_MS|statement timeout/i;
 const BAD_LINE = /fail|error|refused/i;
 
-let recording, buckets, now, playing = false, approved = false, frame, lastTick;
+let recording, failures, now, scene, playing = false, approved = false, frame, lastTick;
 
 const escape = (text) =>
   String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const clock = (seconds) => new Date(seconds * 1000).toISOString().slice(11, 19);
 const shortPod = (name) => String(name).replace(/-[a-z0-9]+-[a-z0-9]+$/, "");
+const between = (from, to) => Math.min(1, Math.max(0, (now - from) / (to - from)));
 const clip = (text, length = 170) => (text.length > length ? text.slice(0, length) + "…" : text);
 
 // ---- What each tool found, in one line, taken from its real result ----
@@ -131,37 +134,34 @@ function renderMarkdown(source) {
 function setUpChart() {
   const length = recording.finished - recording.started;
   const count = Math.ceil(length / BUCKET);
-  buckets = Array(count).fill(0);
-  for (const [time, pod, line] of recording.logs) {
-    if (shortPod(pod) === "checkout-traffic" && BAD_LINE.test(line)) {
-      buckets[Math.min(count - 1, Math.floor((time - recording.started) / BUCKET))]++;
-    }
+  const buckets = Array(count).fill(0);
+  for (const [time] of failures) {
+    buckets[Math.min(count - 1, Math.floor((time - recording.started) / BUCKET))]++;
   }
 
   const top = Math.max(...buckets) * 1.15;
   const x = (index) => ((index + 0.5) / count) * 1000;
-  const y = (value) => 146 - (value / top) * 140;
+  const y = (value) => 97 - (value / top) * 94;
   const line = buckets.map((value, index) => `${index ? "L" : "M"}${x(index).toFixed(1)},${y(value).toFixed(1)}`).join("");
   const at = (time) => ((time - recording.started) / length) * 1000;
   const marks = [
-    ["Change deployed", recording.broken],
+    ["Deploy", recording.broken],
     ["Agent starts", recording.investigation.started],
     ["Report", recording.investigation.finished],
   ];
 
   $("chart").innerHTML =
-    [0.25, 0.5, 0.75].map((part) => `<path class="grid" d="M0,${150 * part}H1000"/>`).join("") +
-    marks.map(([, time]) => `<path class="mark" d="M${at(time)},0V150"/>`).join("") +
+    marks.map(([, time]) => `<path class="mark" d="M${at(time)},0V100"/>`).join("") +
     `<path class="future" d="${line}"/>` +
-    `<clipPath id="shown"><rect id="shown-rect" x="0" y="0" width="0" height="150"/></clipPath>` +
-    `<g clip-path="url(#shown)"><path class="area" d="${line}L${x(count - 1)},150L${x(0)},150Z"/><path class="past" d="${line}"/></g>` +
-    `<path class="cursor" id="cursor" d="M0,0V150"/>`;
+    `<clipPath id="shown"><rect id="shown-rect" x="0" y="0" width="0" height="100"/></clipPath>` +
+    `<g clip-path="url(#shown)"><path class="area" d="${line}L${x(count - 1)},100L${x(0)},100Z"/><path class="past" d="${line}"/></g>` +
+    `<path class="cursor" id="cursor" d="M0,0V100"/>`;
   $("marks").innerHTML = marks
     .map(([label, time], index) => {
       const left = at(time) / 10;
       // The last label sits left of its line, so it stays inside on a phone.
       return index === marks.length - 1
-        ? `<span style="right:${100 - left}%;padding-right:0.3rem">${label}</span>`
+        ? `<span style="right:${100 - left}%">${label}</span>`
         : `<span style="left:${left}%">${label}</span>`;
     })
     .join("");
@@ -171,33 +171,36 @@ function phase() {
   const { broken, investigation, rollback } = recording;
   if (now < broken) return ["Healthy", "good"];
   if (now < rollback.started || !approved) {
-    return [now < investigation.started ? "Failing"
-      : now < investigation.finished ? "Failing, the agent is investigating"
-      : "Failing, waiting for your approval", "fail"];
+    return [now < investigation.started ? "Checkout is failing"
+      : now < investigation.finished ? "The agent is investigating"
+      : "Waiting for your approval", "fail"];
   }
-  return now < rollback.finished ? ["Rolling back", "fail"] : ["Recovered", "good"];
+  return now < rollback.finished ? ["Rolling back", "wait"] : ["Recovered", "good"];
+}
+
+function tone(pod) {
+  if (["Terminating", "Pending", "ContainerCreating"].includes(pod.status)) return "wait";
+  return pod.ready ? "good" : pod.status === "Running" ? "wait" : "fail";
 }
 
 function draw() {
   const { started, finished, broken, pods, logs, investigation, rollback } = recording;
   const position = ((now - started) / (finished - started)) * 1000;
+  const reported = now >= investigation.finished;
+  const waiting = reported && !approved;
 
-  $("cursor").setAttribute("d", `M${position},0V150`);
+  $("cursor").setAttribute("d", `M${position},0V100`);
   $("shown-rect").setAttribute("width", position);
   $("seek").value = position;
   $("seek").setAttribute("aria-valuetext", `${clock(now)} UTC, ${phase()[0]}`);
   $("clock").textContent = `${clock(now)} UTC`;
-  const [label, tone] = phase();
+  const [label, color] = phase();
   if ($("phase").textContent !== label) $("phase").textContent = label;
-  $("phase").className = `phase ${tone}`;
+  $("phase").className = `phase ${color}`;
 
   const { pods: current } = pods.findLast((sample) => sample.time <= now) || pods[0];
   $("pods").tBodies[0].innerHTML = current
-    .map((pod) => {
-      const waiting = ["Terminating", "Pending", "ContainerCreating"].includes(pod.status);
-      const color = waiting ? "wait" : pod.ready ? "good" : pod.status === "Running" ? "wait" : "fail";
-      return `<tr><td>${escape(pod.name)}</td><td>${pod.ready ? "1/1" : "0/1"}</td><td class="${color}">${escape(pod.status)}</td><td>${pod.restarts}</td></tr>`;
-    })
+    .map((pod) => `<tr><td>${escape(pod.name)}</td><td>${pod.ready ? "1/1" : "0/1"}</td><td class="${tone(pod)}">${escape(pod.status)}</td><td>${pod.restarts}</td></tr>`)
     .join("");
 
   let end = logs.findIndex(([time]) => time > now);
@@ -205,31 +208,72 @@ function draw() {
   $("logs").innerHTML = logs.slice(Math.max(0, end - 9), end)
     .map(([time, pod, line]) =>
       `<li class="${BAD_LINE.test(line) ? "bad" : ""}"><time>${clock(time)}</time> ${escape(shortPod(pod).replace("checkout-", ""))}: ${escape(clip(line, 130))}</li>`)
-    .join("");
+    .join("") || "<li>Nothing was logged yet.</li>";
 
   const [change] = rollback.changes;
-  $("change").hidden = now < broken;
-  $("change").innerHTML = `<strong>What was deployed:</strong> <code>${escape(change.field.split(".").pop())}</code> changed from <code>${escape(change.after)}</code> to <code>${escape(change.before)}</code>. The agent is not told this.`;
+  const caption = now >= rollback.finished && approved
+    ? "The earlier version is back, and checkout works again."
+    : `<code>${escape(change.field.split(".").pop())}</code> was changed from <code>${escape(change.after)}</code> to <code>${escape(change.before)}</code>. The agent is not told this.`;
+  if ($("caption").innerHTML !== caption) $("caption").innerHTML = caption;
 
   drawSteps(investigation);
 
-  const reported = now >= investigation.finished;
   $("after").hidden = !reported;
+  $("approval").hidden = !reported || now >= rollback.finished;
+  $("caption").hidden = !$("approval").hidden; // the terminal shows the same change
   if (reported) drawDecision(rollback);
 
-  const over = now >= finished;
+  $("incident").dataset.view = now < broken ? "intro" : "replay";
   $("play").textContent = playing ? "Pause"
-    : over ? "Play again"
+    : now >= finished ? "Play again"
     : now < broken ? "Break the service"
-    : reported && !approved ? "Waiting for your approval"
+    : waiting ? "Waiting for you"
     : "Continue";
-  $("play").disabled = reported && !approved;
+  $("play").disabled = waiting;
+
+  drawScene(current, waiting);
+}
+
+function drawScene(pods, waiting) {
+  const { broken, investigation, rollback } = recording;
+  const state = { pods: {}, waiting, target: null, shift: -0.1 }; // left of the agent's panel
+
+  for (const pod of pods) {
+    if (pod.status !== "Terminating") state.pods[pod.app] = { tone: tone(pod), restarts: pod.restarts };
+    const text = pod.restarts ? `${pod.status}, ${pod.restarts} ${pod.restarts === 1 ? "restart" : "restarts"}` : pod.status;
+    const label = document.querySelector(`[data-label="${pod.app}"]`);
+    label.className = `label ${tone(pod)}`;
+    label.innerHTML = `<b>${escape(pod.app)}</b><span> ${escape(text)}</span>`;
+  }
+  if (!scene) return;
+
+  // A refused connection fails at the service. An HTTP 500 comes from the
+  // service, after its database query was cancelled.
+  const recent = failures.findLast(([time]) => time <= now);
+  state.failing = recent && now - recent[0] < 5 && (/HTTP Error 500/.test(recent[1]) ? "database" : "service");
+
+  const undo = approved ? between(rollback.started, rollback.started + CRANE_SECONDS) : 0;
+  state.load = between(broken, broken + CRANE_SECONDS) * (1 - undo);
+
+  const dawn = approved ? between(rollback.started + CRANE_SECONDS, rollback.finished) : 0;
+  state.mood = between(broken, broken + 25) + dawn;
+
+  state.agent = now >= investigation.started && now < rollback.finished ? "on" : "off";
+  const step = investigation.steps.findLast(({ time }) => time <= now);
+  const name = now >= investigation.finished ? DEPLOYMENT
+    : step?.arguments.deployment_name || shortPod(step?.arguments.pod_name || "");
+  if (state.pods[name]) state.target = name;
+
+  state.view = now < broken ? "intro" : waiting || (undo > 0 && undo < 1) ? "decide" : "replay";
+  if (state.view === "intro") state.shift = 0.19;
+  if (state.view === "decide") state.shift = 0.075; // between the card and the agent
+  scene.update(state);
 }
 
 function drawSteps({ started, finished, steps }) {
   const shown = steps.filter((step) => step.time <= now).length;
-  $("agent-state").textContent = now < started ? "Not started. It will be asked: “Users report that checkout fails.”"
-    : now < finished ? `${shown} tool calls so far. The model is deciding what to check next.`
+  $("agent-state").textContent = now < started ? "Not started. Soon it is asked: “Users report that checkout fails.”"
+    : now < finished ? `${shown} ${shown === 1 ? "tool call" : "tool calls"} so far. The model is deciding what to check next.`
     : `Finished after ${Math.round(finished - started)} seconds and ${steps.length} tool calls.`;
 
   const list = $("steps");
@@ -257,16 +301,26 @@ function drawDecision({ started, finished, output }) {
   const shown = !approved || now < started ? output.slice(0, prompt)
     : now < finished ? output.slice(0, done)
     : output;
-  if ($("terminal").textContent !== shown) $("terminal").textContent = shown;
+  if ($("terminal").textContent !== shown) {
+    $("terminal").textContent = shown;
+    $("terminal").scrollTop = approved ? $("terminal").scrollHeight : 0;
+  }
   $("approve").hidden = approved;
   if (approved && answer) $("answer-note").textContent = "";
 }
 
 // ---- Playing ----
 
+/** The chosen speed, but slow enough to see the crane work. */
+function rate() {
+  const chosen = Number($("speed").value);
+  const moving = [recording.broken, recording.rollback.started].some((start) => now >= start && now < start + CRANE_SECONDS);
+  return moving ? Math.min(chosen, 2) : chosen;
+}
+
 function tick(time) {
   if (!playing) return;
-  now += ((time - lastTick) / 1000) * Number($("speed").value);
+  now += ((time - lastTick) / 1000) * rate();
   lastTick = time;
 
   if (now >= recording.investigation.finished && !approved) {
@@ -298,6 +352,12 @@ function reset() {
   draw();
 }
 
+/** The working and the harmful revision, as the rollback command printed them. */
+function revisions() {
+  const [, harmful, working] = recording.rollback.output.match(/revision (\d+) -> (\d+)/);
+  return [working, harmful];
+}
+
 const loaded = {};
 async function load(name) {
   playing = false;
@@ -310,7 +370,11 @@ async function load(name) {
   $("recorded").textContent = `Recorded on ${date} with ${recording.model}.`;
   $("report").innerHTML = renderMarkdown(recording.investigation.report);
   $("checked").innerHTML = CHECKED[name];
+  failures = recording.logs
+    .filter(([, pod, line]) => shortPod(pod) === "checkout-traffic" && BAD_LINE.test(line))
+    .map(([time, , line]) => [time, line]);
   setUpChart();
+  scene?.setVersions(...revisions());
   reset();
 }
 
@@ -325,7 +389,7 @@ $("play").addEventListener("click", () => {
   if (now >= recording.finished) reset();
   if (now < recording.broken) {
     now = recording.broken;
-    $("recorder").scrollIntoView(); // so that both panels are visible
+    scrollTo({ top: 0 });
   }
   play();
 });
@@ -344,6 +408,7 @@ $("approve").addEventListener("submit", (event) => {
   }
   approved = true;
   now = recording.rollback.started;
+  $("view").scrollIntoView({ block: "center" });
   play();
 });
 for (const button of document.querySelectorAll("[data-incident]")) {
@@ -366,5 +431,19 @@ for (const block of document.querySelectorAll(".install pre")) {
 }
 
 load("crash_loop").catch(() => {
-  $("agent-state").textContent = "The recording could not be loaded. Reload the page to try again.";
+  $("incident").dataset.view = "replay";
+  $("caption").textContent = "The recording could not be loaded. Reload the page to try again.";
 });
+
+// The page also works without the 3D scene, for example when WebGL is turned off.
+async function startScene() {
+  const { createScene } = await import("./scene.js");
+  const labels = Object.fromEntries([...document.querySelectorAll("[data-label]")].map((label) => [label.dataset.label, label]));
+  scene = await createScene($("incident"), $("scene"), labels);
+  if (recording) {
+    scene.setVersions(...revisions());
+    draw();
+  }
+  $("view").classList.add("ready");
+}
+startScene().catch((error) => console.warn("The 3D scene could not start.", error));

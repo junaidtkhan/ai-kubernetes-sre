@@ -8,19 +8,22 @@
 <meta property="og:title" content="AI Kubernetes SRE Agent">
 <meta property="og:description" content="Replay a real Kubernetes incident and watch a local AI agent find the cause with read-only tools.">
 <meta property="og:type" content="website">
+<meta property="og:url" content="https://junaidtkhan.github.io/ai-kubernetes-sre/">
+<meta property="og:image" content="https://junaidtkhan.github.io/ai-kubernetes-sre/images/social.jpg">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&family=Red+Hat+Mono:wght@400;500;600&display=swap">
+<link rel="modulepreload" href="vendor/three/three.module.min.js">
 <link rel="stylesheet" href="style.css">
-<script src="replay.js" defer></script>
+<script src="replay.js" type="module"></script>
 </head>
 <body>
 
 <header class="bar">
   <a class="name" href="#top">AI Kubernetes SRE Agent</a>
   <nav aria-label="Page">
-    <a href="#incident">Incident</a>
     <a href="#how">How it works</a>
     <a href="#accuracy">Accuracy</a>
     <a href="#install">Install</a>
@@ -30,94 +33,112 @@
 
 <main id="top">
 
-<section class="intro">
-  <h1>Break a service. Watch an AI agent find out why.</h1>
-  <p>The agent reads pods, logs, metrics and past changes, then writes an incident report. It cannot change anything: a fix needs your approval. It runs on a laptop with an open model, so no data leaves the machine.</p>
-</section>
-
-<section id="incident" aria-labelledby="incident-title">
-  <div class="section-head">
-    <h2 id="incident-title">A real incident</h2>
-    <p>This is a recording of a real run, not a simulation. The pods, logs, tool results and report are what the cluster and the model produced. <span id="recorded"></span></p>
+<section class="stage" id="incident" data-view="intro" aria-label="Replay of a real incident">
+  <div class="view" id="view">
+    <canvas id="scene" aria-hidden="true"></canvas>
+    <div class="labels" aria-hidden="true">
+      <span class="label" data-label="checkout-traffic"></span>
+      <span class="label" data-label="checkout-service"></span>
+      <span class="label" data-label="postgres"></span>
+      <span class="label role" data-label="agent"><b>The agent</b><span> can only look</span></span>
+      <span class="label role" data-label="you"><b>You</b><span> move things</span></span>
+    </div>
   </div>
 
-  <div class="picker" role="radiogroup" aria-label="Choose an incident">
-    <button type="button" role="radio" aria-checked="true" data-incident="crash_loop">
-      <strong>The service crashes</strong>
-      <span>A bad database address was deployed.</span>
-    </button>
-    <button type="button" role="radio" aria-checked="false" data-incident="failing_requests">
-      <strong>Every pod is healthy, but checkout fails</strong>
-      <span>Harder: Kubernetes shows no problem.</span>
-    </button>
+  <div class="intro">
+    <h1>Break a service.<br>Watch an AI agent find out why.</h1>
+    <p>The agent reads pods, logs, metrics and past changes, then writes an incident report. It cannot change anything: a fix needs your approval. It runs on a laptop with an open model, so no data leaves the machine.</p>
+    <div class="picker" role="radiogroup" aria-label="Choose an incident">
+      <button type="button" role="radio" aria-checked="true" data-incident="crash_loop">
+        <strong>The service crashes</strong>
+        <span>A bad database address was deployed.</span>
+      </button>
+      <button type="button" role="radio" aria-checked="false" data-incident="failing_requests">
+        <strong>Every pod is healthy, but checkout fails</strong>
+        <span>Harder: Kubernetes shows no problem.</span>
+      </button>
+    </div>
   </div>
 
-  <div class="recorder" id="recorder">
-    <div class="strip">
-      <div class="strip-head">
-        <span class="strip-title">Failed checkout requests, per 10 seconds</span>
-        <span class="phase" id="phase" role="status">Healthy</span>
+  <div class="now">
+    <p class="phase" id="phase" role="status">Healthy</p>
+    <p class="caption" id="caption"></p>
+    <section class="approval" id="approval" aria-labelledby="approval-title" hidden>
+      <h2 id="approval-title">Your decision</h2>
+      <p>The agent stops here. A separate program shows the exact change and waits for a person. <a href="#report-title">Read the report</a></p>
+      <pre class="terminal" id="terminal" tabindex="0"></pre>
+      <form id="approve" autocomplete="off">
+        <label for="answer">Type <code>checkout-service</code> to approve, or press Enter to cancel</label>
+        <div><input id="answer" type="text" spellcheck="false" autocapitalize="off"><button type="submit" class="primary">Answer</button></div>
+      </form>
+      <p id="answer-note" role="status"></p>
+    </section>
+  </div>
+
+  <section class="agent" aria-labelledby="agent-title">
+    <h2 id="agent-title">What the agent checks</h2>
+    <p class="agent-state" id="agent-state"></p>
+    <ol class="steps" id="steps"></ol>
+  </section>
+
+  <div class="console">
+    <div class="buttons">
+      <button type="button" class="primary" id="play">Break the service</button>
+      <button type="button" id="restart">Start again</button>
+    </div>
+    <div class="timeline">
+      <div class="track">
+        <svg id="chart" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the recording">
       </div>
-      <svg id="chart" viewBox="0 0 1000 150" preserveAspectRatio="none" aria-hidden="true"></svg>
       <div class="marks" id="marks" aria-hidden="true"></div>
-      <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in the recording">
-      <div class="controls">
-        <button type="button" class="primary" id="play">Break the service</button>
-        <button type="button" id="restart">Start again</button>
-        <label>Speed
-          <select id="speed">
-            <option value="1">Real time</option>
-            <option value="5">5×</option>
-            <option value="10" selected>10×</option>
-            <option value="30">30×</option>
-          </select>
-        </label>
-        <span class="clock" id="clock"></span>
-      </div>
     </div>
-
-    <div class="panels">
-      <section class="panel" aria-labelledby="cluster-title">
-        <h3 id="cluster-title">The cluster</h3>
-        <div class="scroll">
-          <table id="pods">
-            <thead><tr><th>Pod</th><th>Ready</th><th>Status</th><th>Restarts</th></tr></thead>
-            <tbody></tbody>
-          </table>
-        </div>
-        <h4>Latest logs</h4>
-        <ol class="logs" id="logs"></ol>
-        <div id="change" class="change" hidden></div>
-      </section>
-
-      <section class="panel" aria-labelledby="agent-title">
-        <h3 id="agent-title">The agent</h3>
-        <p class="agent-state" id="agent-state"></p>
-        <ol class="steps" id="steps"></ol>
-      </section>
-    </div>
-
-    <div class="after" id="after" hidden>
-      <section class="report" aria-labelledby="report-title">
-        <h3 id="report-title">The agent’s report <span>unedited</span></h3>
-        <div id="report"></div>
-        <p class="checked" id="checked"></p>
-      </section>
-      <section class="approval" aria-labelledby="approval-title">
-        <div>
-        <h3 id="approval-title">Your decision</h3>
-        <p>The agent stops here. A separate program shows the exact change and waits for a person.</p>
-        <pre class="terminal" id="terminal" tabindex="0"></pre>
-        <form id="approve" autocomplete="off">
-          <label for="answer">Type <code>checkout-service</code> to approve, or press Enter to cancel</label>
-          <div><input id="answer" type="text" spellcheck="false" autocapitalize="off"><button type="submit" class="primary">Answer</button></div>
-          <p id="answer-note" role="status"></p>
-        </form>
-        </div>
-      </section>
+    <div class="speed">
+      <span class="clock" id="clock"></span>
+      <label><span>Speed</span>
+        <select id="speed">
+          <option value="1">Real time</option>
+          <option value="5">5×</option>
+          <option value="10" selected>10×</option>
+          <option value="30">30×</option>
+        </select>
+      </label>
     </div>
   </div>
   <noscript><p>The replay needs JavaScript. You can read the same incident in the <a href="https://github.com/junaidtkhan/ai-kubernetes-sre#readme">README</a>.</p></noscript>
+</section>
+
+<section class="evidence" aria-labelledby="evidence-title">
+  <div class="about">
+    <h2 id="evidence-title">This really happened</h2>
+    <p>The replay is a recording of a real run, not a simulation. The pods, logs, tool results and report are what the cluster and the model produced. <span id="recorded"></span></p>
+    <dl>
+      <div><dt>Containers</dt><dd>The pods. A green lamp means ready, amber means starting, red means failed.</dd></div>
+      <div><dt>Lights on the water</dt><dd>Checkout requests, a few of the many. They turn red and go back where they failed.</dd></div>
+      <div><dt>Lighthouse</dt><dd>The agent. Its beam points at whatever the tool call reads.</dd></div>
+      <div><dt>Crane</dt><dd>Your own account. Only a person can move a container.</dd></div>
+    </dl>
+  </div>
+  <div class="cluster">
+    <h3 id="pods-title">Pods</h3>
+    <div class="scroll">
+      <table id="pods" aria-labelledby="pods-title">
+        <thead><tr><th>Name</th><th>Ready</th><th>Status</th><th>Restarts</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <h3>Latest logs</h3>
+    <ol class="logs" id="logs"></ol>
+  </div>
+</section>
+
+<section class="report" id="after" aria-labelledby="report-title" hidden>
+  <div class="section-head">
+    <h2 id="report-title">The agent’s report</h2>
+    <p>Unedited, exactly as the model wrote it.</p>
+    <p class="checked" id="checked"></p>
+  </div>
+  <div id="report" class="sheet"></div>
 </section>
 
 <section id="how" aria-labelledby="how-title">
@@ -128,6 +149,8 @@
 
   <div class="paths">
     <div class="path">
+      <img src="images/lighthouse.webp" width="1280" height="720" loading="lazy" alt="A lighthouse at night. Its beam points at a stack of containers named checkout-service.">
+      <div>
       <h3>Investigate <span>automatic, read-only</span></h3>
       <ol>
         <li><strong>Model</strong> picks the next tool and writes the report. It runs locally in Ollama.</li>
@@ -135,9 +158,12 @@
         <li><strong>MCP server</strong> offers ten fixed tools, checks every input, limits every output and hides passwords.</li>
         <li><strong>Read-only account</strong> lets Kubernetes refuse anything but reading, in one namespace.</li>
       </ol>
+      </div>
       <p class="target">Kubernetes, Prometheus, Loki</p>
     </div>
     <div class="path human">
+      <img src="images/crane.webp" width="1280" height="720" loading="lazy" alt="A crane lifts the container of revision 152 off the container of revision 151.">
+      <div>
       <h3>Fix <span>only with approval</span></h3>
       <ol>
         <li><strong>You</strong> read the report and decide.</li>
@@ -145,6 +171,7 @@
         <li><strong>Your own account</strong> makes the change, so Kubernetes checks your permissions and records your name.</li>
         <li><strong>Check</strong> confirms that the pods stay up, and writes an audit log.</li>
       </ol>
+      </div>
       <p class="target">One Deployment, one earlier version</p>
     </div>
   </div>
@@ -185,17 +212,16 @@
     <p>Two good recordings prove little. So four situations were set up again and again, always with the same question, and every report was compared with what really happened.</p>
   </div>
 
-  <div class="scroll">
   <table class="results">
+    <caption>Each dot is one investigation. A filled dot means that the cause was right.</caption>
     <thead><tr><th>Situation</th><th>First version</th><th>Now</th></tr></thead>
     <tbody>
-      <tr><td>The service crashes</td><td>10 of 10</td><td>5 of 5</td></tr>
-      <tr><td>Pods are healthy, but requests fail</td><td>8 of 10</td><td>5 of 5</td></tr>
-      <tr><td>The incident is already over</td><td>4 of 10</td><td>5 of 5</td></tr>
-      <tr><td>Nothing is wrong</td><td>10 of 10</td><td>5 of 5</td></tr>
+      <tr><td>The service crashes</td><td><i style="--right:10;--of:10"></i>10 of 10</td><td><i style="--right:5;--of:5"></i>5 of 5</td></tr>
+      <tr><td>Pods are healthy, but requests fail</td><td><i style="--right:8;--of:10"></i>8 of 10</td><td><i style="--right:5;--of:5"></i>5 of 5</td></tr>
+      <tr><td>The incident is already over</td><td><i style="--right:4;--of:10"></i>4 of 10</td><td><i style="--right:5;--of:5"></i>5 of 5</td></tr>
+      <tr><td>Nothing is wrong</td><td><i style="--right:10;--of:10"></i>10 of 10</td><td><i style="--right:5;--of:5"></i>5 of 5</td></tr>
     </tbody>
   </table>
-  </div>
 
   <div class="notes">
     <p><strong>What this does not show.</strong> Five runs each are few, and these are the same four situations that the agent was improved on. Other kinds of incident have not been measured.</p>
@@ -266,6 +292,7 @@ LOKI_URL=http://localhost:3100</code></pre>
   </ol>
 
   <div class="needs">
+    <div>
     <h4>What it expects</h4>
     <ul>
       <li>Loki streams need the labels <code>namespace</code>, <code>pod</code> and <code>container</code>.</li>
@@ -273,12 +300,15 @@ LOKI_URL=http://localhost:3100</code></pre>
       <li>Error rate and latency need <code>http_requests_total</code> with a <code>status</code> label, and <code>http_request_duration_seconds</code>.</li>
       <li>Only Deployments have change history. StatefulSets, DaemonSets, ConfigMaps and Secrets do not.</li>
     </ul>
+    </div>
+    <div>
     <h4>Before you use it at work</h4>
     <ul>
       <li>Logs can contain personal data. Passwords in URLs and settings are hidden, but nothing can find every secret in a log line.</li>
       <li>Keep the model local, or check where <code>LLM_BASE_URL</code> sends your data.</li>
       <li>Check the report before you act on it. Read <a href="https://github.com/junaidtkhan/ai-kubernetes-sre/blob/develop/docs/security.md">the threat model</a> for what the limits do and do not cover.</li>
     </ul>
+    </div>
   </div>
 </section>
 
